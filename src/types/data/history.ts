@@ -110,6 +110,21 @@ export interface MilestoneActionResult {
     adjustedEvent: (ItemLocation & { eventId: Id }) | null;
     /** For GM_PICKS recipients: the actors the GM chose. */
     recipientUuids: string[];
+    /**
+     * MACRO: the action's undo macro when it ran, so it can still be undone
+     * after the action is edited or removed. Absent in older data.
+     */
+    undoMacroUuid?: string;
+}
+
+/**
+ * The milestone as it was when it fired, so history reads and reverts the
+ * same after it's edited or removed.
+ */
+export interface MilestoneSnapshot {
+    label: string;
+    at: number;
+    revertWithCause: boolean;
 }
 
 export interface MilestoneEventData extends EventBaseData {
@@ -117,6 +132,8 @@ export interface MilestoneEventData extends EventBaseData {
     milestoneId: Id;
     causeEventId: Id;
     actions: MilestoneActionResult[];
+    /** Absent in older data. */
+    milestone?: MilestoneSnapshot;
 }
 
 export interface ApprovalEventData extends EventBaseData {
@@ -127,7 +144,9 @@ export interface ApprovalEventData extends EventBaseData {
     /**
      * Outcome of running the action once approved (status APPLIED or FAILED,
      * created documents, chosen recipients), or REJECTED. Milestone events are
-     * immutable, so this is where a delayed action's result lives.
+     * immutable, so this is where a delayed action's result lives. (One
+     * exception for both: a macro or announcement runs just after its result
+     * is saved, and if it fails, APPLIED becomes FAILED in place.)
      */
     result: MilestoneActionResult;
 }

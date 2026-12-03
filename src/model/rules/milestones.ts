@@ -50,17 +50,25 @@ export function hitsMilestone(
 /**
  * Milestone firings for this change, in definition order. A milestone appears
  * once per firing (EVERY can fire several times), capped by `maxTimes`.
- * `fires` is the current derived fire count per milestone.
+ * `fires` is the current derived fire count per milestone. `peak` is the
+ * item's derived `peak` before the change: EVERY pays only for multiples
+ * above it, so a batch already reached doesn't pay again when progress dips
+ * and comes back. A SET that lowers progress resets the peak.
  */
 export function detectMilestones(
     milestones: MilestoneData[],
     before: number,
     after: number,
     fires: Record<Id, number>,
+    peak: number = before,
 ): MilestoneData[] {
     return milestones.flatMap((milestone) => {
-        const hits = milestoneHits(milestone, before, after);
         const already = fires[milestone.id] ?? 0;
+        const hits = milestoneHits(
+            milestone,
+            milestone.match === "EVERY" ? Math.max(before, peak) : before,
+            after,
+        );
         const allowed =
             milestone.maxTimes === null
                 ? hits
@@ -76,12 +84,17 @@ export function repeatingMilestone(
     return milestones.find((m) => m.match === "EVERY" && m.at > 0) ?? null;
 }
 
-/** Progress through the current batch of a repeating milestone. */
+/**
+ * Progress through the current batch of a repeating milestone. Given the
+ * item's `peak`, batches already reached count as done, so after a dip
+ * `inBatch` is negative until progress is back where the next batch starts.
+ */
 export function repeatProgress(
     value: number,
     every: number,
+    peak: number = value,
 ): { inBatch: number; size: number; batches: number } {
-    const batches = Math.max(0, Math.floor(value / every));
+    const batches = Math.max(0, Math.floor(Math.max(value, peak) / every));
     return {
         inBatch: value - batches * every,
         size: every,

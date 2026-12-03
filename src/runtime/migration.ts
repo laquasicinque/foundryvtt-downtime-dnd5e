@@ -35,8 +35,9 @@ import { localized } from "../lib/text";
 import { macroByName } from "../foundry/macros";
 import { notifyInfo, notifyWarn } from "../foundry/notifications";
 import { getSetting } from "../foundry/settings";
-import { isActiveGM } from "../foundry/users";
+import { isActiveGM, userByName } from "../foundry/users";
 import { randomId } from "../foundry/utils";
+import { runExclusive } from "./relay";
 import { createWorldJournal, getWorldJournal } from "./stores";
 
 export interface MigrationReport {
@@ -65,13 +66,16 @@ function labelFor(style: string, key: string | null): string {
 export function migrationContext(actor: Actor | null): V1MigrationContext {
     return {
         randomId,
+        actor: actor ? { uuid: actor.uuid!, name: actor.name ?? null } : null,
+        resolveUser: (name) => userByName(name),
         resolveToolKey: (toolItemId) => toolKeyOf(actor, toolItemId),
         resolveMacroUuid: (name) => macroByName(name)?.uuid ?? null,
         methodName: labelFor,
         t: localize,
-        isMethodAction: (actionName, style, itemName) => {
+        isMethodAction: (actionName, style) => {
             if (actionName.startsWith(ROLL_PREFIX())) return true;
-            if (style === "FIXED") return actionName === itemName;
+            // V1 logged fixed increments under the style's name ("Fixed Value").
+            if (style === "FIXED") return actionName === labelFor(style, null);
             // V1 logged macro uses as "Macro", in English.
             if (style === "MACRO") return actionName === "Macro";
             return false;
@@ -151,13 +155,12 @@ export function hasOwnV3Store(actor: Actor): boolean {
     return !!ownModuleFlags(actor)?.[storeFlagKey(actor)];
 }
 
-/** V1 data of an actor that has no V3 store yet, or null. */
-export function legacyActorData(
+/** The V1 data an actor holds itself (migrated or not), or null. */
+export function v1ActorData(
     actor: Actor,
 ): { items: unknown; categories: unknown } | null {
     const own = ownModuleFlags(actor);
-    if (!own || own[storeFlagKey(actor)]) return null;
-    if (!Array.isArray(own[CONSTANTS.FLAGS.trainingItems])) return null;
+    if (!own || !Array.isArray(own[CONSTANTS.FLAGS.trainingItems])) return null;
     const merged = actorFlags(actor, CONSTANTS.MODULE_ID);
     return {
         items: own[CONSTANTS.FLAGS.trainingItems],
@@ -167,8 +170,15 @@ export function legacyActorData(
     };
 }
 
+/** V1 data of an actor that has no V3 store yet, or null. */
+export function legacyActorData(
+    actor: Actor,
+): { items: unknown; categories: unknown } | null {
+    return hasOwnV3Store(actor) ? null : v1ActorData(actor);
+}
+
 /** The migration notice points GMs at the console, so these are localized too. */
-function logIssues(where: string, issues: MigrationReport["issues"]) {
+export function logIssues(where: string, issues: MigrationReport["issues"]) {
     const readable = (list: MigrationReport["issues"]) =>
         list.map(({ itemId, issue }) => ({
             itemId,
@@ -197,40 +207,77 @@ function logIssues(where: string, issues: MigrationReport["issues"]) {
     return serious.length;
 }
 
-/** GM, on ready. Idempotent. */
-export async function runMigration(): Promise<void> {
-    if (!isActiveGM()) return;
+/**
+ * GM, on ready. Idempotent. Runs in the GM's command queue, so no command
+ * writes a store while it's being migrated.
+ */
+export function runMigration(): Promise<void> {
+    return runExclusive(migrateStores);
+}
+
+/**
+ * The migration itself, for callers already in the command queue (see
+ * `runMigration`). Each store is migrated on its own: one that fails is
+ * logged and left as it was (its V1 data untouched), and the rest go ahead.
+ */
+export async function migrateStores(): Promise<void> {
     let items = 0;
     let stores = 0;
     let issues = 0;
+    let failed = 0;
+
+    // Checked per store: if another GM becomes the active one meanwhile, it
+    // migrates what's left (each store's own check makes that safe).
+    const migrate = async (
+        where: () => string,
+        job: () => Promise<MigrationReport>,
+    ) => {
+        try {
+            const report = await job();
+            items += report.items.length;
+            stores++;
+            issues += logIssues(where(), report.issues);
+        } catch (error) {
+            failed++;
+            Logger.error(`V3 migration of ${where()} failed`, false, error);
+        }
+    };
 
     // World: the journal's existence marks the world as migrated.
-    if (!getWorldJournal()) {
-        const report = migrateV1Data(
-            getSetting(CONSTANTS.SETTINGS.worldActivities),
-            getSetting(CONSTANTS.SETTINGS.worldCategories),
-            null,
-        );
-        await createWorldJournal(report.items, report.categories);
-        items += report.items.length;
-        stores++;
-        issues += logIssues(
-            localize("downtime-dnd5e.V3.WorldDowntimes"),
-            report.issues,
+    if (isActiveGM() && !getWorldJournal()) {
+        await migrate(
+            () => localize("downtime-dnd5e.V3.WorldDowntimes"),
+            async () => {
+                const report = migrateV1Data(
+                    getSetting(CONSTANTS.SETTINGS.worldActivities),
+                    getSetting(CONSTANTS.SETTINGS.worldCategories),
+                    null,
+                );
+                await createWorldJournal(report.items, report.categories);
+                return report;
+            },
         );
     }
 
     for (const actor of worldActors()) {
+        if (!isActiveGM()) break;
         const legacy = legacyActorData(actor);
         if (!legacy) continue;
-        const report = migrateV1Data(legacy.items, legacy.categories, actor);
-        await updateDocument(actor, {
-            [`flags.${CONSTANTS.MODULE_ID}.${CONSTANTS.FLAGS.store}`]:
-                actorCollection(report),
-        });
-        items += report.items.length;
-        stores++;
-        issues += logIssues(actor.name ?? actor.uuid!, report.issues);
+        await migrate(
+            () => actor.name ?? actor.uuid!,
+            async () => {
+                const report = migrateV1Data(
+                    legacy.items,
+                    legacy.categories,
+                    actor,
+                );
+                await updateDocument(actor, {
+                    [`flags.${CONSTANTS.MODULE_ID}.${CONSTANTS.FLAGS.store}`]:
+                        actorCollection(report),
+                });
+                return report;
+            },
+        );
     }
 
     if (stores > 0) {
@@ -242,4 +289,8 @@ export async function runMigration(): Promise<void> {
         if (issues > 0) notifyWarn(message);
         else notifyInfo(message);
     }
+    if (failed > 0)
+        notifyWarn(
+            localize("downtime-dnd5e.V3.MigrationFailed", { count: failed }),
+        );
 }

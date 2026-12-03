@@ -244,4 +244,104 @@ describe("planTransfer", () => {
         ).toBeNull();
         expect(none.result.destCategories).toBeNull();
     });
+
+    it("puts the selected items in the chosen category (a drop's)", () => {
+        const other: CategoryData = {
+            id: "x",
+            name: "Other",
+            description: "",
+        };
+        const patch = {
+            destCategories: [other],
+            sourceItems: store().map((i) => ({ ...i, categoryId: "cat1" })),
+        };
+        const categoryOf = (p: ReturnType<typeof plan>, id: string) =>
+            p.result.create.find((i) => i.id === id)!.categoryId;
+
+        const into = plan(patch, { categoryId: "x" });
+        expect(categoryOf(into, "a")).toBe("x");
+        // b comes along as a's dependency: still matched by name.
+        expect(categoryOf(into, "b")).toBe("cat1");
+        expect(into.result.destCategories).toEqual([other, cat]);
+
+        const uncategorised = plan(patch, { categoryId: null });
+        expect(categoryOf(uncategorised, "a")).toBeNull();
+
+        // Not one of the destination's: by name, as without a choice.
+        const unknown = plan(patch, { categoryId: "gone" });
+        expect(categoryOf(unknown, "a")).toBe("cat1");
+    });
+
+    it("points history at where moved items went, so reverts still undo them", () => {
+        const at = (itemId: string) => ({ store: ACTOR_A, itemId });
+        const sourceItems = [
+            item({
+                id: "a",
+                history: new HistoryBuilder()
+                    .method("e1", 5)
+                    .milestone("m1", "ms1", "e1", [
+                        {
+                            actionId: "add",
+                            kind: "ADD_TRACKED_ITEM",
+                            createdItems: [at("made")],
+                        },
+                        {
+                            actionId: "adj",
+                            kind: "ADJUST_PROGRESS",
+                            adjustedEvent: { ...at("b"), eventId: "x" },
+                        },
+                    ])
+                    .approval("ap", "m1", "add", true, {
+                        createdItems: [at("made")],
+                    }).events,
+            }),
+            item({ id: "made" }),
+            item({ id: "b" }),
+            item({
+                id: "s",
+                history: new HistoryBuilder()
+                    .method("e1", 5)
+                    .milestone("m1", "ms1", "e1", [{ createdItems: [at("a")] }])
+                    .events,
+            }),
+        ];
+        const p = plan({
+            sourceItems,
+            destItems: [item({ id: "made" })],
+            itemIds: ["a", "made"],
+        });
+        const moved = p.result.create.find((i) => i.id === "a")!;
+        const [, milestoneEvent, approval] = moved.history;
+        expect(milestoneEvent).toMatchObject({
+            actions: [
+                { createdItems: [{ store: ACTOR_B, itemId: "new1" }] },
+                // b stays where it was.
+                { adjustedEvent: { ...at("b"), eventId: "x" } },
+            ],
+        });
+        expect(approval).toMatchObject({
+            result: { createdItems: [{ store: ACTOR_B, itemId: "new1" }] },
+        });
+        // An item staying behind that created a moved one points at it too.
+        expect(p.result.updateSource.map((i) => i.id)).toEqual(["s"]);
+        expect(p.result.updateSource[0]!.history[1]).toMatchObject({
+            actions: [{ createdItems: [{ store: ACTOR_B, itemId: "a" }] }],
+        });
+    });
+
+    it("leaves history alone for a move within one store", () => {
+        const history = new HistoryBuilder()
+            .method("e1", 5)
+            .milestone("m1", "ms1", "e1", [
+                { createdItems: [{ store: ACTOR_A, itemId: "b" }] },
+            ]).events;
+        const p = plan({
+            dest: ACTOR_A,
+            sourceItems: [item({ id: "a", history }), item({ id: "b" })],
+            destItems: [item({ id: "a", history }), item({ id: "b" })],
+            itemIds: ["a", "b"],
+        });
+        expect(p.result.create[0]!.history).toEqual(history);
+        expect(p.result.updateSource).toEqual([]);
+    });
 });

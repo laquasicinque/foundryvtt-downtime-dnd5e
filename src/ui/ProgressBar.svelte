@@ -28,7 +28,8 @@
         const milestone = repeatingMilestone(item.data.milestones);
         if (!milestone) return null;
         return {
-            ...repeatProgress(item.value, milestone.at),
+            // From the peak, so the bar fills towards the next batch that pays.
+            ...repeatProgress(item.value, milestone.at, item.state.peak),
             made: item.state.milestoneFires[milestone.id] ?? 0,
             label:
                 milestone.label || localize("downtime-dnd5e.ProgressBar.Batch"),
@@ -41,7 +42,7 @@
         if (repeat)
             return {
                 from: 0,
-                to: (100 * repeat.inBatch) / repeat.size,
+                to: Math.max(0, (100 * repeat.inBatch) / repeat.size),
                 zero: null,
             };
         const { target, min, max } = item.progress;
@@ -85,16 +86,27 @@
     /** The inline field: shown while the GM is typing a change. */
     let editing = $state(false);
     $effect(() => onediting?.(editing));
+    // Locked (e.g. by another client) while the field is open: close it.
+    $effect(() => {
+        if (item.locked) editing = false;
+    });
     let draft = $state("");
     let invalid = $state(false);
 
     function startEditing() {
-        draft = String(item.value);
+        if (item.locked) return;
+        // A plain negative number would read as a change.
+        draft = item.value < 0 ? `=${item.value}` : String(item.value);
         invalid = false;
         editing = true;
     }
 
     async function apply() {
+        // Locked blocks the field like −/+ (unlock first).
+        if (item.locked) {
+            editing = false;
+            return;
+        }
         const parsed = parseProgressInput(draft);
         if (!parsed) {
             invalid = true;
@@ -177,9 +189,11 @@
             <button
                 type="button"
                 class="value"
-                disabled={busy}
+                disabled={busy || item.locked}
                 title={localize(
-                    "downtime-dnd5e.ProgressBar.ChangeProgressType5",
+                    item.locked
+                        ? "downtime-dnd5e.ItemRow.Locked"
+                        : "downtime-dnd5e.ProgressBar.ChangeProgressType5",
                 )}
                 onclick={startEditing}>{label}</button
             >

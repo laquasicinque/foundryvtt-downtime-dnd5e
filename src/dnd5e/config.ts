@@ -17,8 +17,13 @@ export const isSkillKey = (key: string): key is SkillKey =>
 export const isToolKey = (key: string): key is ToolKey =>
     key in CONFIG.DND5E.tools;
 
-export const abilityLabel = (key: string): string =>
-    isAbilityKey(key) ? CONFIG.DND5E.abilities[key].label : key;
+/** Not an ability: dnd5e's stand-in for the actor's spellcasting ability (check activities can use it). */
+const SPELLCASTING = "spellcasting";
+
+export const abilityLabel = (key: string): string => {
+    if (isAbilityKey(key)) return CONFIG.DND5E.abilities[key].label;
+    return key === SPELLCASTING ? localize("DND5E.Spellcasting") : key;
+};
 export const skillLabel = (key: string): string =>
     isSkillKey(key) ? CONFIG.DND5E.skills[key].label : key;
 export const toolLabel = (key: string): string =>
@@ -35,7 +40,7 @@ export const saveLabel = (ability: string): string =>
 export function rolledLabel(rolled: RollSummary["rolled"]): string {
     switch (rolled.kind) {
         case "ABILITY":
-            return isAbilityKey(rolled.key)
+            return isAbilityKey(rolled.key) || rolled.key === SPELLCASTING
                 ? abilityLabel(rolled.key)
                 : rolled.label;
         case "SAVE":

@@ -96,11 +96,13 @@ function milestonesBlock(card: MethodCard): string {
     const rows = card.milestones.map((m) => {
         const actions = m.actions
             .map((a) => {
+                // Ids come from stored data, which players can write on their own actors.
+                const ids = `data-milestone-event="${escape(m.eventId)}" data-action-id="${escape(a.actionId)}"`;
                 const buttons =
                     gm && a.status === "PENDING_APPROVAL"
                         ? `<span class="dt-approve">
-  <button type="button" data-dt-action="approve" data-milestone-event="${m.eventId}" data-action-id="${a.actionId}" title="${escape(localize(a.gmPicks ? "downtime-dnd5e.Card.PickAndApprove" : "downtime-dnd5e.Card.Approve"))}"><i class="fas fa-check"></i>${a.gmPicks ? ` ${escape(localize("downtime-dnd5e.Card.Pick"))}` : ""}</button>
-  <button type="button" data-dt-action="reject" data-milestone-event="${m.eventId}" data-action-id="${a.actionId}" title="${escape(localize("downtime-dnd5e.Card.Reject"))}"><i class="fas fa-xmark"></i></button>
+  <button type="button" data-dt-action="approve" ${ids} title="${escape(localize(a.gmPicks ? "downtime-dnd5e.Card.PickAndApprove" : "downtime-dnd5e.Card.Approve"))}"><i class="fas fa-check"></i>${a.gmPicks ? ` ${escape(localize("downtime-dnd5e.Card.Pick"))}` : ""}</button>
+  <button type="button" data-dt-action="reject" ${ids} title="${escape(localize("downtime-dnd5e.Card.Reject"))}"><i class="fas fa-xmark"></i></button>
 </span>`
                         : "";
                 const message = a.message

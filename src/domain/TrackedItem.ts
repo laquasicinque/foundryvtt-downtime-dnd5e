@@ -17,9 +17,8 @@ import {
     type RequirementContext,
 } from "../model/rules/requirements";
 import {
-    canRevert,
+    checkAdjustmentOn,
     hasOwnHistory,
-    latestProgressEvent,
     planRevert,
 } from "../model/rules/revert";
 import type { RevertContext, RevertPlan } from "../types/revert";
@@ -247,24 +246,8 @@ export class TrackedItem {
         const ctx: RevertContext = {
             trackedItemHasHistory: async ({ store, itemId }) =>
                 hasOwnHistory(find(store, itemId)),
-            checkAdjustment: async ({ store, itemId }, eventId) => {
-                const target = find(store, itemId);
-                if (!target) return { ok: true };
-                if (latestProgressEvent(target)?.id !== eventId)
-                    return {
-                        ok: false,
-                        notLatest: true,
-                        reason: `${target.name} has newer changes`,
-                    };
-                const plan = await planRevert(target, ctx);
-                return plan && !canRevert(plan)
-                    ? {
-                          ok: false,
-                          notLatest: false,
-                          reason: `${target.name} can't be reverted`,
-                      }
-                    : { ok: true };
-            },
+            checkAdjustment: async ({ store, itemId }, eventId) =>
+                checkAdjustmentOn(find(store, itemId), eventId, ctx),
         };
         return planRevert(this.data, ctx);
     }
@@ -301,11 +284,20 @@ export class TrackedItem {
         return this.reload();
     }
 
-    async revertLatest(): Promise<TrackedItem> {
+    /**
+     * `expectedEventId`: the change the caller means to revert (e.g. the one
+     * shown in a confirmation). Refused if something newer came in since.
+     */
+    async revertLatest(
+        options: { expectedEventId?: Id } = {},
+    ): Promise<TrackedItem> {
         await dispatchOrThrow(this.ctx, {
             type: "REVERT_LATEST",
             store: this.store,
             itemId: this.id,
+            ...(options.expectedEventId !== undefined && {
+                expectedEventId: options.expectedEventId,
+            }),
         });
         return this.reload();
     }

@@ -20,6 +20,9 @@ import type { LoadedStore, StoreBackend } from "../../types/commands";
  */
 export class UnitOfWork {
     readonly #stores = new Map<string, LoadedStore>();
+    /** Stores that lose data in this unit (see `commitLast`). */
+    readonly #losing = new Set<string>();
+    #committedAny = false;
     private readonly backend: StoreBackend;
 
     constructor(backend: StoreBackend) {
@@ -131,6 +134,14 @@ export class UnitOfWork {
         store.categoriesChanged = true;
     }
 
+    /**
+     * Mark a store as losing data in this unit (e.g. the source of a moved
+     * method), so it's written after the stores that gain it.
+     */
+    commitLast(ref: StoreRef): void {
+        this.#losing.add(storeKey(ref));
+    }
+
     async categories(ref: StoreRef): Promise<CategoryData[]> {
         return (await this.store(ref)).categories;
     }
@@ -141,6 +152,14 @@ export class UnitOfWork {
         event: Omit<E, "seq">,
     ): Promise<E> {
         const item = await this.get(location);
+        // Ids derived from a command id could repeat one already there; never overwrite an event.
+        if (item.history.some((e) => e.id === event.id))
+            throw new CommandError(
+                "INVALID",
+                localized("downtime-dnd5e.Error.EventIdTaken", {
+                    id: event.id,
+                }),
+            );
         const stored = { ...event, seq: nextSeq(item) } as E;
         await this.put(location.store, {
             ...item,
@@ -161,7 +180,14 @@ export class UnitOfWork {
         return changed;
     }
 
+    /**
+     * Writes each changed store in turn; there's no rollback across stores.
+     * Stores that remove items (or were marked with `commitLast`) go last, so
+     * a failed write part-way through a move leaves a copy behind rather
+     * than losing the items.
+     */
     async commit(): Promise<void> {
+        const commits = [];
         for (const store of this.#stores.values()) {
             const items: {
                 before: TrackedItemData | null;
@@ -177,12 +203,30 @@ export class UnitOfWork {
                 !store.categoriesChanged
             )
                 continue;
-            await this.backend.commit(store.ref, {
-                items,
-                order: store.orderChanged ? store.order : null,
-                categories: store.categoriesChanged ? store.categories : null,
+            commits.push({
+                ref: store.ref,
+                removes:
+                    items.some((i) => i.after === null) ||
+                    this.#losing.has(storeKey(store.ref)),
+                commit: {
+                    items,
+                    order: store.orderChanged ? store.order : null,
+                    categories: store.categoriesChanged
+                        ? store.categories
+                        : null,
+                },
             });
         }
+        commits.sort((a, b) => Number(a.removes) - Number(b.removes));
+        for (const { ref, commit } of commits) {
+            await this.backend.commit(ref, commit);
+            this.#committedAny = true;
+        }
+    }
+
+    /** At least one store was written by `commit` (even if a later one failed). */
+    get committedAny(): boolean {
+        return this.#committedAny;
     }
 }
 

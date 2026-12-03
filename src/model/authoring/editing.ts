@@ -5,6 +5,7 @@
 import type {
     BandCondition,
     CategoryData,
+    DeltaSpec,
     Id,
     ManualMethodData,
     MethodData,
@@ -22,6 +23,7 @@ import type {
 } from "../../types/data";
 import type { I18nKey, Translate } from "../../types/i18n";
 import { SCHEMA_VERSION } from "../storage/schema";
+import { isOneOf } from "../../lib/guards";
 
 // ── Result tables ────────────────────────────────────────────────────────────
 
@@ -38,37 +40,65 @@ export function otherwiseBand(newId: IdGenerator, value = 0): ResultBand {
 /**
  * Default table. With a DC, the DC is the lowest success band:
  * `meet the DC → +1 (success)`, `otherwise → +0 (failure)`. Without a DC,
- * every roll adds its total (V1 behaviour).
+ * every roll adds its total (V1 behaviour). Without a DC on a method whose
+ * roll can bring its own DC (`dcFromRoll`, e.g. a tool activity), both: the
+ * roll's DC decides when there is one, the total is added when there isn't.
  */
 export function defaultResultTable(
     hasDc: boolean,
     newId: IdGenerator,
+    dcFromRoll = false,
 ): ResultTable {
-    if (!hasDc) {
-        return {
-            bands: [
-                {
-                    id: newId(),
-                    label: "",
-                    when: [],
-                    effect: { delta: { kind: "FORMULA", formula: "@total" } },
-                    countsAs: "SUCCESS",
-                },
-            ],
-        };
-    }
+    const meetDc = (): ResultBand => ({
+        id: newId(),
+        label: "",
+        when: [{ on: "MARGIN", op: "gte", value: 0 }],
+        effect: { delta: { kind: "STATIC", value: 1 } },
+        countsAs: "SUCCESS",
+    });
+    const addTotal = (): ResultBand => ({
+        id: newId(),
+        label: "",
+        when: [],
+        effect: { delta: { kind: "FORMULA", formula: "@total" } },
+        countsAs: "SUCCESS",
+    });
+    if (hasDc) return { bands: [meetDc(), otherwiseBand(newId)] };
+    if (!dcFromRoll) return { bands: [addTotal()] };
     return {
         bands: [
+            meetDc(),
             {
                 id: newId(),
                 label: "",
-                when: [{ on: "MARGIN", op: "gte", value: 0 }],
-                effect: { delta: { kind: "STATIC", value: 1 } },
-                countsAs: "SUCCESS",
+                when: [{ on: "MARGIN", op: "lt", value: 0 }],
+                effect: { delta: { kind: "STATIC", value: 0 } },
+                countsAs: "FAILURE",
             },
-            otherwiseBand(newId),
+            addTotal(),
         ],
     };
+}
+
+/**
+ * Whether a method's roll can bring its own DC (a tool activity's), used
+ * when the method sets none.
+ */
+export function dcFromRoll(kind: MethodKind): boolean {
+    return kind === "TOOL";
+}
+
+/** Whether `table` is one of the default tables, ignoring band ids. */
+export function isDefaultResultTable(table: ResultTable): boolean {
+    const shape = (t: ResultTable) =>
+        JSON.stringify(t.bands.map(({ id: _id, ...band }) => band));
+    const noId = () => "";
+    const current = shape(table);
+    return [
+        defaultResultTable(true, noId),
+        defaultResultTable(false, noId),
+        defaultResultTable(false, noId, true),
+    ].some((candidate) => shape(candidate) === current);
 }
 
 export const isOtherwise = (band: ResultBand) => band.when.length === 0;
@@ -269,6 +299,8 @@ export function defaultMethod(
 /**
  * Change a method's kind, keeping the shared fields (name, description,
  * requirements, usage) and the DC/results where both kinds have them.
+ * Usage steps the new kind can't have (a different results table on a
+ * fixed amount, say) become the new kind's equivalent.
  */
 export function changeMethodKind(
     method: MethodData,
@@ -288,20 +320,81 @@ export function changeMethodKind(
         usage: method.usage,
     };
     const checkKinds = ["ABILITY", "SKILL", "TOOL"];
-    if (
+    const changed =
         checkKinds.includes(kind) &&
         checkKinds.includes(method.kind) &&
         "dc" in method &&
         "dc" in fresh
-    ) {
-        return {
-            ...fresh,
-            ...shared,
-            dc: method.dc,
-            results: (method as { results: ResultTable }).results,
-        } as MethodData;
-    }
-    return { ...fresh, ...shared } as MethodData;
+            ? ({
+                  ...fresh,
+                  ...shared,
+                  dc: method.dc,
+                  results: (method as { results: ResultTable }).results,
+              } as MethodData)
+            : ({ ...fresh, ...shared } as MethodData);
+    return { ...changed, usage: fitUsage(changed, newId) } as MethodData;
+}
+
+/** The method's usage rule with every step made valid for its kind. */
+function fitUsage(method: MethodData, newId: IdGenerator): UsageRule | null {
+    if (!method.usage) return null;
+    const allowed = tierKindsFor(method.kind);
+    // RESULTS and EFFECT are the same idea ("a different outcome") for different kinds.
+    const alternative = allowed.includes("RESULTS")
+        ? "RESULTS"
+        : allowed.includes("EFFECT")
+          ? "EFFECT"
+          : "NORMAL";
+    return {
+        ...method.usage,
+        tiers: method.usage.tiers.map((tier) =>
+            allowed.includes(tier.kind)
+                ? tier
+                : defaultTier(alternative, tier.from, method, newId),
+        ),
+    };
+}
+
+/**
+ * What stops a method from being saved (the normaliser would set it aside),
+ * as messages for the editor. Empty when it's fine.
+ */
+export function methodProblems(method: MethodData, t: Translate): string[] {
+    const problems: string[] = [];
+    if (method.kind === "TOOL" && !method.tool)
+        problems.push(t("downtime-dnd5e.MethodEditor.Problem.ChooseTool"));
+    if (method.kind === "MACRO" && !method.macroUuid && !method.macroName)
+        problems.push(t("downtime-dnd5e.MethodEditor.Problem.ChooseMacro"));
+    const tables = [
+        "results" in method ? method.results : null,
+        ...(method.usage?.tiers ?? []).map((tier) =>
+            tier.kind === "RESULTS" ? tier.results : null,
+        ),
+    ];
+    const deltas: DeltaSpec[] = [
+        ...tables.flatMap((table) =>
+            (table?.bands ?? []).map((band) => band.effect.delta),
+        ),
+        ...(method.kind === "FIXED" ? [method.effect.delta] : []),
+        ...(method.usage?.tiers ?? []).flatMap((tier) =>
+            tier.kind === "EFFECT" ? [tier.effect.delta] : [],
+        ),
+    ];
+    if (
+        deltas.some(
+            (delta) => delta.kind === "FORMULA" && !delta.formula.trim(),
+        )
+    )
+        problems.push(t("downtime-dnd5e.MethodEditor.Problem.EmptyFormula"));
+    const allowed = tierKindsFor(method.kind);
+    for (const tier of method.usage?.tiers ?? [])
+        if (!allowed.includes(tier.kind))
+            problems.push(
+                t("downtime-dnd5e.MethodEditor.Problem.UsageStepKind", {
+                    from: tier.from,
+                }),
+            );
+    return problems;
 }
 
 // ── Presets (UI-only quick starts) ───────────────────────────────────────────
@@ -457,7 +550,8 @@ export function groupByCategory<T extends { categoryId: Id | null }>(
 /**
  * Keep "completes at the target" milestones in step when the target changes:
  * milestones that sat exactly on the old target and complete the item move to
- * the new target. Other milestones are left alone.
+ * the new target, and so does a maximum that sat on it (otherwise a raised
+ * target could never be reached). Other milestones are left alone.
  */
 export function syncCompletionMilestones(
     item: TrackedItemData,
@@ -468,6 +562,10 @@ export function syncCompletionMilestones(
         return item;
     return {
         ...item,
+        progress:
+            item.progress.max === oldTarget
+                ? { ...item.progress, max: newTarget }
+                : item.progress,
         milestones: item.milestones.map((milestone) =>
             milestone.at === oldTarget &&
             milestone.actions.some((action) => action.kind === "COMPLETE")
@@ -656,6 +754,44 @@ export function defaultRecipient(type: Recipient["type"]): Recipient {
     }
 }
 
+/**
+ * Milestones with a removed method taken out of every "contributed via"
+ * filter, so the filter doesn't go on matching only that method's past uses.
+ */
+export function withoutMethodReferences(
+    milestones: readonly MilestoneData[],
+    methodId: Id,
+): MilestoneData[] {
+    const fix = <R extends Recipient | null>(recipient: R): R =>
+        recipient?.type === "CONTRIBUTORS" &&
+        recipient.filter.methodIds.includes(methodId)
+            ? ({
+                  ...recipient,
+                  filter: {
+                      ...recipient.filter,
+                      methodIds: recipient.filter.methodIds.filter(
+                          (id) => id !== methodId,
+                      ),
+                  },
+              } as R)
+            : recipient;
+    return milestones.map((milestone) => ({
+        ...milestone,
+        actions: milestone.actions.map((action) =>
+            isOneOf(action, "kind", [
+                "GRANT_ITEM",
+                "APPLY_EFFECT",
+                "ADD_TRACKED_ITEM",
+            ])
+                ? ({
+                      ...action,
+                      recipient: fix(action.recipient),
+                  } as typeof action)
+                : action,
+        ),
+    }));
+}
+
 // ── Drag and drop ────────────────────────────────────────────────────────────
 
 /**
@@ -715,16 +851,20 @@ export function placeInOrder(
 
 /**
  * What the GM typed into the progress bar: `+5` / `-5` change progress by
- * that much, a plain number sets it. null when it isn't a number.
+ * that much, a plain number sets it, and `=` sets it to a signed number
+ * (`=-3`). null when it isn't a number.
  */
 export function parseProgressInput(
     text: string,
 ): { kind: "adjust"; delta: number } | { kind: "set"; value: number } | null {
-    const trimmed = text.trim().replace(/\s+/g, "").replace("−", "-");
-    if (!/^[+-]?\d+(\.\d+)?$/.test(trimmed)) return null;
-    const n = Number(trimmed);
+    const trimmed = text.trim().replace(/\s+/g, "").replaceAll("−", "-");
+    const absolute = trimmed.startsWith("=");
+    const number = absolute ? trimmed.slice(1) : trimmed;
+    if (!/^[+-]?\d+(\.\d+)?$/.test(number)) return null;
+    // `+ 0` turns -0 into 0.
+    const n = Number(number) + 0;
     if (!Number.isFinite(n)) return null;
-    return /^[+-]/.test(trimmed)
+    return !absolute && /^[+-]/.test(number)
         ? { kind: "adjust", delta: n }
         : { kind: "set", value: n };
 }

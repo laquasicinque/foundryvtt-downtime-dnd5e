@@ -25,7 +25,6 @@ export type CoreI18nKey =
     | "APPLICATION.ACTIONS.Close"
     | "DOCUMENT.FIELDS.name.label"
     | "DOCUMENT.FIELDS.description.label"
-    /** A document type's name, e.g. `DOCUMENT.ActiveEffect`. */
     | `DOCUMENT.${string}`;
 
 /** Values for a key's placeholders. Nested text is localized first. */

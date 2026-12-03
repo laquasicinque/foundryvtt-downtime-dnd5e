@@ -10,19 +10,33 @@
     import type { TrackedItem } from "../../domain/TrackedItem";
     import { unreviewedEvents } from "../../model/views/historyView";
     import type { Contributor, TrackedItemData } from "../../types/data";
-    import { WORLD_STORE } from "../../model/storage/stores";
-    import { worldActors } from "../../foundry/actors";
+    import { storeKey, WORLD_STORE } from "../../model/storage/stores";
+    import {
+        unlinkedTokenActors,
+        worldActors,
+        type Actor,
+    } from "../../foundry/actors";
     import { offHook, onHook } from "../../foundry/hooks";
     import { isGMUser } from "../../foundry/users";
     import { getTrackedItemsSync } from "../../runtime/api";
+    import { hasOwnV3Store, legacyActorData } from "../../runtime/migration";
     import { resolveApproval } from "../approvals";
     import { eventDelta, formatDate } from "../describe";
     import EventDetails from "./EventDetails.svelte";
     import { openHistory } from "./HistoryApp";
 
     const HOOKS = [
+        "createActor",
         "updateActor",
+        "deleteActor",
         "updateActorDelta",
+        // Unlinked tokens hold their own stores.
+        "createToken",
+        "updateToken",
+        "deleteToken",
+        // The world journal being created or replaced.
+        "createJournalEntry",
+        "deleteJournalEntry",
         "createJournalEntryPage",
         "updateJournalEntryPage",
         "deleteJournalEntryPage",
@@ -59,6 +73,11 @@
         pending: number;
     };
 
+    const actorRef = (actor: Actor) => ({
+        kind: "ACTOR" as const,
+        actorUuid: actor.uuid,
+    });
+
     const groups = $derived.by((): Group[] => {
         void version;
         const stores = [
@@ -67,13 +86,24 @@
                 owner: localize("downtime-dnd5e.Review.World"),
             },
             ...worldActors().map((actor) => ({
-                ref: { kind: "ACTOR" as const, actorUuid: actor.uuid! },
+                ref: actorRef(actor),
                 owner: actor.name ?? "",
             })),
+            // Tokens without a store of their own show their base actor's (listed above).
+            ...unlinkedTokenActors()
+                .filter(
+                    (actor) => hasOwnV3Store(actor) || !!legacyActorData(actor),
+                )
+                .map((actor) => ({
+                    ref: actorRef(actor),
+                    owner: localize("downtime-dnd5e.Review.TokenOwner", {
+                        name: actor.name ?? "",
+                    }),
+                })),
         ];
         const result: Group[] = [];
         for (const { ref, owner } of stores) {
-            // World actors and the world store are always in memory.
+            // Actors, token actors and the world store are always in memory.
             for (const item of getTrackedItemsSync(ref)) {
                 const ids = new Set(
                     unreviewedEvents(
@@ -87,7 +117,8 @@
                     ids.add(approval.milestoneEventId);
                 if (!ids.size && !pending) continue;
                 result.push({
-                    key: `${owner}:${item.id}`,
+                    // Owner names can repeat (e.g. tokens of one actor).
+                    key: `${storeKey(ref)}:${item.id}`,
                     item,
                     owner,
                     events: [...item.history]

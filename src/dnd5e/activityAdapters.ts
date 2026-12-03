@@ -11,13 +11,11 @@ import { Logger } from "../foundry/Logger";
 import { ActivityAdapterRegistry } from "../model/ActivityAdapterRegistry";
 import type { RollLike } from "../types/rolls";
 import type {
-    Activity5e,
     ActivityRollOption,
     ActivityRollResult,
 } from "../types/activities";
 import {
     abilityLabel,
-    type AbilityKey,
     isSkillKey,
     isToolKey,
     saveLabel,
@@ -29,6 +27,10 @@ import { replaceFormulaData } from "./rolls";
 import { finiteOrNull } from "../lib/values";
 
 type Actor5e = Dnd5e.latest.Actor;
+type CheckAbility = Dnd5e.latest.CheckAbility;
+
+/** A dnd5e activity, as the roll adapters (ours and other modules') get it. */
+export type Activity5e = Dnd5e.latest.Activity;
 
 const checkAdapter = {
     type: "check",
@@ -46,8 +48,8 @@ const checkAdapter = {
         const bonusFormula = check.bonus
             ? replaceFormulaData(check.bonus, activity.getRollData())
             : "";
-        const baseConfig = (ability: AbilityKey | null | undefined) => ({
-            ...(ability && { ability }),
+        const baseConfig = (ability: CheckAbility | "" | null | undefined) => ({
+            ...(ability ? { ability } : {}),
             ...(dc !== null && { target: dc }),
             ...(bonusFormula && { rolls: [{ parts: [bonusFormula] }] }),
         });

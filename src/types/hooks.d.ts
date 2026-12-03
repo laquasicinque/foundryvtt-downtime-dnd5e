@@ -18,12 +18,18 @@ declare namespace Downtime {
             message: import("../foundry/chat").ChatMessage,
             html: HTMLElement,
         ) => void;
-        /** Fires for every actor sheet, not only dnd5e's. */
         closeActorSheetV2: (sheet: object) => void;
 
+        createActor: DocumentHook;
         updateActor: DocumentHook;
+        deleteActor: DocumentHook;
         updateActorDelta: DocumentHook;
+        createToken: DocumentHook;
         updateToken: DocumentHook;
+        deleteToken: DocumentHook;
+        createSetting: DocumentHook;
+        updateSetting: DocumentHook;
+        deleteSetting: DocumentHook;
         createItem: DocumentHook;
         updateItem: DocumentHook;
         deleteItem: DocumentHook;
@@ -41,20 +47,18 @@ declare namespace Downtime {
         renderNPCActorSheet: SheetRenderHook;
 
         "tidy5e-sheet.ready": (api: Tidy5e.Api) => void;
-        /** dnd5e BasicRoll.buildConfigure; `message` is dnd5e's own (mutable) message config. */
         "dnd5e.postRollConfiguration": (
             rolls: unknown[],
-            config: unknown,
+            /** `subject`: the actor, activity or item the roll is for. */
+            config: { subject?: unknown },
             dialog: unknown,
             message: import("./rolls").RollMessageConfig,
         ) => void;
 
-        /** Fired on the client that used a method, with the updated item and the METHOD event it recorded. */
         "downtime-dnd5e.methodUsed": (
             item: TrackedItem,
             event: HistoryEvent,
         ) => void;
-        /** Fired once on ready so other modules can register activity adapters. */
         "downtime-dnd5e.registerActivityAdapters": (
             registry: typeof import("../dnd5e/activityAdapters").activityAdapters,
         ) => void;

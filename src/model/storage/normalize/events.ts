@@ -6,6 +6,7 @@ import type {
     ItemLocation,
     StoreRef,
     MilestoneActionResult,
+    MilestoneSnapshot,
     ProgressDelta,
     QuarantinedRecord,
     RollSummary,
@@ -13,6 +14,7 @@ import type {
 } from "../../../types/data";
 import {
     bool,
+    describe,
     fail,
     join,
     list,
@@ -154,6 +156,8 @@ function parseActionResult(
     const o = obj(raw, path);
     const adjusted = o.adjustedEvent;
     const adjustedPath = join(path, "adjustedEvent");
+    // Optional (older data has none).
+    const undoMacroUuid = nullableStr(o, "undoMacroUuid", path, ctx);
     return {
         actionId: requiredStr(o, "actionId", path),
         kind: oneOf(o, "kind", ACTION_KINDS, path, ctx),
@@ -176,6 +180,34 @@ function parseActionResult(
               }
             : null,
         recipientUuids: strList(o, "recipientUuids", path, ctx),
+        ...(undoMacroUuid && { undoMacroUuid }),
+    };
+}
+
+/**
+ * A MILESTONE event's optional snapshot of its milestone. Older data has
+ * none; one that's unreadable is dropped (history then reads from the
+ * current milestone, as for older data).
+ */
+function parseMilestoneSnapshot(
+    raw: unknown,
+    path: string,
+    ctx: NormalizeContext,
+): { milestone?: MilestoneSnapshot } {
+    if (raw === undefined || raw === null) return {};
+    const at = isRecord(raw) ? nullableNum(raw, "at", path, ctx) : null;
+    if (!isRecord(raw) || at === null) {
+        repaired(ctx, path, "downtime-dnd5e.Data.ReplacedWithNull", {
+            value: describe(raw),
+        });
+        return {};
+    }
+    return {
+        milestone: {
+            label: typeof raw.label === "string" ? raw.label : "",
+            at,
+            revertWithCause: raw.revertWithCause === true,
+        },
     };
 }
 
@@ -324,6 +356,11 @@ function parseEvent(
                 actions: list(o, "actions", path, ctx).map((a, i) =>
                     parseActionResult(a, join(actionsPath, i), ctx),
                 ),
+                ...parseMilestoneSnapshot(
+                    o.milestone,
+                    join(path, "milestone"),
+                    ctx,
+                ),
             };
         }
         case "APPROVAL": {
@@ -368,13 +405,15 @@ function parseEvent(
  *
  * Ordering repair: events are sorted by (seq, timestamp, original position).
  * If any seq is missing or duplicated, all events are renumbered 0..n-1 in
- * that order. Timestamps never affect validity.
+ * that order, and `onRenumber` is called so the new numbers can be saved.
+ * Timestamps never affect validity.
  */
 export function parseHistory(
     raw: unknown,
     path: string,
     ctx: NormalizeContext,
     quarantine: QuarantinedRecord[],
+    onRenumber?: () => void,
 ): HistoryEventData[] {
     let entries: [string | null, unknown][];
     if (raw === undefined || raw === null) entries = [];
@@ -431,6 +470,7 @@ export function parseHistory(
     if (needsRenumber) {
         repaired(ctx, path, "downtime-dnd5e.Data.Renumbered");
         parsed.forEach(({ event }, i) => (event.seq = i));
+        onRenumber?.();
     }
     return parsed.map(({ event }) => event);
 }

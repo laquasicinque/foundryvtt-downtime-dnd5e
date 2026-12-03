@@ -16,11 +16,12 @@ export interface WorldStoreRef {
 export type StoreRef = ActorStoreRef | WorldStoreRef;
 
 /**
- * dnd5e ability and skill keys ("str", "ath", …). The normaliser doesn't
- * check them; rolls do (`isAbilityKey`/`isSkillKey`), so keys a module adds
- * to CONFIG.DND5E still work.
+ * dnd5e ability and skill keys ("str", "ath", …), as stored: plain strings,
+ * since modules can add keys to CONFIG.DND5E. The normaliser doesn't check
+ * them; src/dnd5e narrows them (`isAbilityKey`/`isSkillKey`) before a roll.
  */
-export type { AbilityKey, SkillKey } from "../../dnd5e/config";
+export type AbilityKey = string;
+export type SkillKey = string;
 
 export type CompareOp = "lt" | "lte" | "eq" | "gte" | "gt";
 

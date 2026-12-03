@@ -142,6 +142,18 @@ describe("migrateV1Item: methods", () => {
         });
     });
 
+    it("a DC of 0 meant no DC in V1: adds the roll total", () => {
+        for (const dc of [0, "0"]) {
+            const method = migrate(v1({ dc })).value!
+                .methods[0] as CheckMethodData;
+            expect(method.dc).toBeNull();
+            expect(method.results.bands[0]!.effect.delta).toEqual({
+                kind: "FORMULA",
+                formula: "@total",
+            });
+        }
+    });
+
     it("ABILITY", () => {
         const method = migrate(
             v1({ progressionStyle: "ABILITY", ability: "str", skill: null }),
@@ -214,6 +226,63 @@ describe("migrateV1Item: history", () => {
             dismissed: true,
             methodId: null,
         });
+    });
+
+    it("attributes an actor's entries to that actor, unless a GM made them", () => {
+        const users: Record<string, { id: string; isGM: boolean }> = {
+            "Player A": { id: "userA", isGM: false },
+            Gamemaster: { id: "userGM", isGM: true },
+        };
+        const history = migrate(
+            v1(),
+            ctx({
+                actor: { uuid: "Actor.hero", name: "Hero" },
+                resolveUser: (name) => users[name] ?? null,
+            }),
+        ).value!.history;
+        expect(history[0]!.contributor).toEqual({
+            actorUuid: "Actor.hero",
+            actorName: "Hero",
+            userId: "userA",
+            userName: "Player A",
+            userWasGM: false,
+        });
+        expect(history[1]!.contributor).toEqual({
+            actorUuid: null,
+            actorName: null,
+            userId: "userGM",
+            userName: "Gamemaster",
+            userWasGM: true,
+        });
+    });
+
+    it("keeps entries unattributed in the world, and for users that are gone", () => {
+        const history = migrate(v1(), ctx({ actor: null })).value!.history;
+        expect(history[0]!.contributor).toMatchObject({
+            actorUuid: null,
+            userId: null,
+            userName: "Player A",
+            userWasGM: false,
+        });
+    });
+
+    it("replaces ids that can't be storage keys, and repeated entry ids", () => {
+        const [first, second] = v1().changes;
+        const item = migrate(
+            v1({
+                id: "bad.id",
+                changes: [
+                    { ...first, id: "-=c1" },
+                    { ...second, id: "-=c1" },
+                ],
+            }),
+        ).value!;
+        expect(item.id).toMatch(/^mig/);
+        const ids = item.history.map((e) => e.id);
+        expect(ids.every((id) => /^[A-Za-z0-9_-]+$/.test(id))).toBe(true);
+        expect(ids.some((id) => id.startsWith("-="))).toBe(false);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(item.quarantine).toEqual([]);
     });
 
     it("repairs `{}` timestamps to null without reporting them as broken", () => {

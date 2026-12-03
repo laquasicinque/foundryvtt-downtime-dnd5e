@@ -1,7 +1,8 @@
+import { showApplication } from "../../foundry/applications";
 import { localize } from "../../foundry/i18n";
 import { CONSTANTS } from "../../constants";
 import type { TrackedItem } from "../../domain/TrackedItem";
-import type { TransferMode } from "../../types/transfer";
+import type { TransferMode, TransferPlacement } from "../../types/transfer";
 import type { Id, StoreRef } from "../../types/data";
 import type { DeepPartial } from "../../types/utility";
 import {
@@ -17,6 +18,8 @@ type TransferContext = {
     /** Fixed destination (a drop); otherwise the GM picks one. */
     dest: StoreRef | null;
     mode: TransferMode;
+    /** Where a drop put it in the destination; null: by category name, at the end. */
+    placement: TransferPlacement | null;
 };
 
 /** GM: move or copy tracked items to another store. */
@@ -47,6 +50,8 @@ export class TransferApp extends SvelteApplication<TransferContext> {
             itemIds: [...(this.options.itemIds as Id[])],
             dest: (this.options.dest as StoreRef | null) ?? null,
             mode: (this.options.mode as TransferMode) ?? "MOVE",
+            placement:
+                (this.options.placement as TransferPlacement | null) ?? null,
         };
     }
 }
@@ -54,18 +59,37 @@ export class TransferApp extends SvelteApplication<TransferContext> {
 /**
  * GM: move an item to another store (or, with `mode: "COPY"`, put a fresh
  * copy there), after reviewing links and categories. `dest` fixes the
- * destination (a drop).
+ * destination (a drop); `placement` is where the drop put it there.
  */
 export function openTransfer(
     item: TrackedItem,
-    options: { dest?: StoreRef; mode?: TransferMode } = {},
+    options: {
+        dest?: StoreRef;
+        mode?: TransferMode;
+        placement?: TransferPlacement;
+    } = {},
 ) {
-    void new TransferApp({
-        id: `${CONSTANTS.MODULE_ID}-transfer-${item.id}`,
-        store: item.store,
-        itemIds: [item.id],
-        itemName: item.name,
-        dest: options.dest ?? null,
-        mode: options.mode ?? "MOVE",
-    } as never).render({ force: true });
+    const key = (store: StoreRef | null) =>
+        !store
+            ? "pick"
+            : store.kind === "WORLD"
+              ? "world"
+              : store.actorUuid.replaceAll(".", "-");
+    const dest = options.dest ?? null;
+    const mode = options.mode ?? "MOVE";
+    // The same transfer again brings its window to the front (keeping its choices).
+    const id = `${CONSTANTS.MODULE_ID}-transfer-${key(item.store)}-${item.id}-${mode}-${key(dest)}`;
+    showApplication(
+        id,
+        () =>
+            new TransferApp({
+                id,
+                store: item.store,
+                itemIds: [item.id],
+                itemName: item.name,
+                dest,
+                mode,
+                placement: options.placement ?? null,
+            } as never),
+    );
 }

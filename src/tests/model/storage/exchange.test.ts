@@ -153,4 +153,75 @@ describe("planImport", () => {
             "Crafting",
         ]);
     });
+
+    it("gives ids that can't be storage keys new ones, references following", () => {
+        const history = new HistoryBuilder()
+            .method("e.1", 5)
+            .milestone("-=m", "ms1", "e.1")
+            .approval("ok", "-=m", "a", true)
+            .revert("r", "e.1", ["-=m"]).events;
+        const plan = planImport(
+            {
+                items: [
+                    item({ id: "a.b", history }),
+                    item({ id: "c", requirements: [needs("a.b")] }),
+                ],
+                categories: [],
+            },
+            [],
+            [],
+            counterIds("new"),
+        );
+        expect(plan.renamed).toEqual({ "a.b": "new1" });
+        expect(plan.create[1]!.requirements[0]!.test).toMatchObject({
+            ref: { id: "new1" },
+        });
+        const events = plan.create[0]!.history;
+        const ids = events.map((e) => e.id);
+        expect(ids.every((id) => /^[A-Za-z0-9_-]+$/.test(id))).toBe(true);
+        const [method, milestone, approval, revert] = events;
+        expect(milestone).toMatchObject({ causeEventId: method!.id });
+        expect(approval).toMatchObject({ milestoneEventId: milestone!.id });
+        expect(revert).toMatchObject({
+            targetEventId: method!.id,
+            revertedMilestoneEventIds: [milestone!.id],
+        });
+    });
+
+    it("drops links to what milestones created or changed where it was exported", () => {
+        const done = {
+            createdUuids: ["Actor.x.Item.granted"],
+            createdItems: [
+                { store: { kind: "WORLD" as const }, itemId: "made" },
+            ],
+            adjustedEvent: {
+                store: { kind: "WORLD" as const },
+                itemId: "other",
+                eventId: "adj",
+            },
+        };
+        const history = new HistoryBuilder()
+            .method("e1", 5)
+            .milestone("m1", "ms1", "e1", [
+                { actionId: "a", kind: "GRANT_ITEM", ...done },
+            ])
+            .approval("ap", "m1", "a", true, done).events;
+        const plan = planImport(
+            { items: [item({ history })], categories: [] },
+            [],
+            [],
+            counterIds("new"),
+        );
+        const [, milestone, approval] = plan.create[0]!.history;
+        const cleared = {
+            createdUuids: [],
+            createdItems: [],
+            adjustedEvent: null,
+        };
+        expect(milestone).toMatchObject({
+            kind: "MILESTONE",
+            actions: [{ actionId: "a", status: "APPLIED", ...cleared }],
+        });
+        expect(approval).toMatchObject({ kind: "APPROVAL", result: cleared });
+    });
 });

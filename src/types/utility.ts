@@ -1,7 +1,3 @@
-/** Small shared type helpers. */
-
-export type MaybeGetter<T> = T | (() => T);
-
 export type AnyArray = any[];
 export type AnyFunction = (...args: any[]) => any;
 export type AnyConstructor = { new (...args: any[]): any };

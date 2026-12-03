@@ -68,3 +68,9 @@ export function userById(id: string): User | null {
     const user = game.users.get(id);
     return user ? asUser(user) : null;
 }
+
+/** The user with this name, if there is one (V1 data recorded users by name). */
+export function userByName(name: string): User | null {
+    const user = game.users.getName(name);
+    return user ? asUser(user) : null;
+}

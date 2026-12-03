@@ -10,6 +10,8 @@ import {
     messageFlags,
 } from "../../foundry/chat";
 import { onHook } from "../../foundry/hooks";
+import { localizeText } from "../../foundry/i18n";
+import { isStoredText } from "../../model/storage/normalize/fields";
 import { isGM } from "../../foundry/users";
 import { getTrackedItem } from "../../runtime/api";
 import { revertLatest } from "../actions";
@@ -54,7 +56,8 @@ async function onClick(event: MouseEvent, ref: ChatCardRef) {
                 );
                 break;
             case "revert":
-                await revertLatest(item);
+                // This card's change, only while it's still the latest.
+                await revertLatest(item, ref.eventId);
                 break;
             case "history":
                 openHistory(item);
@@ -98,6 +101,15 @@ export function registerChatCards() {
     setChatPresenter(new CombinedCardPresenter());
 
     onHook("renderChatMessageHTML", (message, html) => {
+        // Milestone announcements: shown in the viewer's language.
+        const announcement = messageFlags(
+            message,
+            CONSTANTS.MODULE_ID,
+        )?.announcement;
+        const content = html.querySelector(".card-content");
+        if (isStoredText(announcement) && content)
+            content.textContent = localizeText(announcement);
+
         const ref = cardRef(message);
         if (!ref || !html.querySelector(".downtime-dnd5e-card")) return;
         void renderLive(html, ref);

@@ -26,10 +26,15 @@
     type Props = {
         table: ResultTable;
         dc: number | null;
+        /** The roll can bring its own DC (a tool activity's) when `dc` is blank. */
+        dcFromRoll?: boolean;
         onchange: (table: ResultTable) => void;
     };
 
-    const { table, dc, onchange }: Props = $props();
+    const { table, dc, dcFromRoll = false, onchange }: Props = $props();
+
+    /** "Total vs DC" conditions can match: there's a DC, or the roll may bring one. */
+    const canUseDc = $derived(dc !== null || dcFromRoll);
 
     const snapshot = () => $state.snapshot(table) as ResultTable;
 
@@ -70,7 +75,7 @@
                 snapshot(),
                 index,
                 where,
-                newConditionalBand(randomId, dc !== null),
+                newConditionalBand(randomId, canUseDc),
             ),
         );
     }
@@ -105,7 +110,7 @@
                                             .value as BandCondition["on"],
                                     })}
                             >
-                                <option value="MARGIN" disabled={dc === null}
+                                <option value="MARGIN" disabled={!canUseDc}
                                     >{localize(
                                         "downtime-dnd5e.BandsEditor.TotalVsDC",
                                     )}</option

@@ -166,9 +166,11 @@ export function lastFireSeq(
 /**
  * Contributors eligible for a CONTRIBUTORS recipient.
  *
- * `beforeSeq` excludes the current firing itself when evaluating
- * SINCE_LAST_FIRE during milestone execution. Contributors without an actor
- * are returned too; callers skip them for item/effect grants.
+ * `beforeSeq` limits history to what existed when the milestone fired: pass
+ * the cause event's seq + 1, so the firing itself (and anything later) is
+ * left out of both the contributions and SINCE_LAST_FIRE's "last fire".
+ * Contributors without an actor are returned too; callers skip them for
+ * item/effect grants.
  */
 export function eligibleContributors(
     item: TrackedItemData,
@@ -176,18 +178,14 @@ export function eligibleContributors(
     filter: ContributorFilter,
     beforeSeq?: number,
 ): ContributorTotals[] {
-    let afterSeq: number | undefined;
-    if (filter.window === "SINCE_LAST_FIRE") {
-        const history =
-            beforeSeq === undefined
-                ? item.history
-                : item.history.filter((e) => e.seq < beforeSeq);
-        afterSeq = lastFireSeq(history, milestoneId) ?? undefined;
-    }
     const history =
         beforeSeq === undefined
             ? item.history
             : item.history.filter((e) => e.seq < beforeSeq);
+    const afterSeq =
+        filter.window === "SINCE_LAST_FIRE"
+            ? (lastFireSeq(history, milestoneId) ?? undefined)
+            : undefined;
     const { byContributor } = contributions(history, {
         afterSeq,
         methodIds: filter.methodIds,

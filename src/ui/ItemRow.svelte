@@ -26,6 +26,8 @@
     import { usageSummary } from "../model/rules/usage";
     import { openHistory } from "./history/HistoryApp";
     import ProgressBar from "./ProgressBar.svelte";
+    import RichText from "./RichText.svelte";
+    import { isOneOf } from "../lib/guards";
 
     type Props = {
         item: TrackedItem;
@@ -74,15 +76,21 @@
         const state = unmet.length === 0 ? "AVAILABLE" : availability.state;
         const usage = method.usageFor(actingActorUuid);
         const tier = usage?.tier;
-        const usageBlocked = tier?.kind === "DISABLE" || tier?.kind === "HIDE";
+        const usageBlocked = isOneOf(tier, "kind", ["DISABLE", "HIDE"]);
 
         const hiddenFromPlayers =
             method.hidden || state === "HIDE" || tier?.kind === "HIDE";
         if (!isGM && hiddenFromPlayers) return null;
 
+        // "GM enters an amount": players can't use it (the GM rejects it).
+        const gmOnlyForPlayer =
+            !isGM && method.kind === "MANUAL" && method.gmOnly;
+
         const reasons: string[] = [];
         if (item.locked)
             reasons.push(localize("downtime-dnd5e.ItemRow.Locked"));
+        if (gmOnlyForPlayer)
+            reasons.push(localize("downtime-dnd5e.Error.GMOnlyMethod"));
         if (state !== "AVAILABLE" && availability.state !== "AVAILABLE") {
             // GMs see every unmet requirement; players only the hints (DISABLE_WITH_HINT).
             reasons.push(
@@ -112,7 +120,7 @@
             summary: methodSummary(method),
             // Locked blocks everyone (unlock first). Otherwise GMs have the final say over
             // requirements and usage limits, but see why players can't use the method.
-            disabled: item.locked || (blocked && !isGM),
+            disabled: item.locked || gmOnlyForPlayer || (blocked && !isGM),
             warning: !item.locked && blocked && isGM,
             reason: reasons.join(" · "),
             usageNote,
@@ -274,8 +282,11 @@
     class:drop-before={itemDrop === "before"}
     class:drop-after={itemDrop === "after"}
     draggable={isGM && !typing}
-    ondragstart={(e) =>
-        startDrag(e, { kind: "item", store: item.store, itemId: item.id })}
+    ondragstart={(e) => {
+        // Content links in the description drag as themselves.
+        if (!isGM || (e.target as Element).closest?.(".description")) return;
+        startDrag(e, { kind: "item", store: item.store, itemId: item.id });
+    }}
     ondragover={isGM ? onItemDragOver : undefined}
     ondragleave={(e) => {
         if (!row?.contains(e.relatedTarget as Node | null)) clearDrop();
@@ -405,7 +416,7 @@
 
     {#if expanded}
         {#if item.description}
-            <div class="description">{@html item.description}</div>
+            <div class="description"><RichText html={item.description} /></div>
         {/if}
         <ul
             class="methods"

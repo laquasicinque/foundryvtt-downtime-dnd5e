@@ -20,6 +20,7 @@ import {
 } from "../rules/derive";
 import { actionRecipient, detectMilestones } from "../rules/milestones";
 import { parseCategory, parseTrackedItem } from "../storage/normalize/item";
+import { isStorageKey } from "../storage/normalize/fields";
 import { clampProgress, computeDelta } from "../rules/progress";
 import { evaluateRequirements } from "../rules/requirements";
 import { moveMethod } from "../authoring/editing";
@@ -27,6 +28,7 @@ import { planImport } from "../storage/exchange";
 import { planTransfer } from "../storage/transfer";
 import {
     canRevert,
+    checkAdjustmentOn,
     hasOwnHistory,
     latestProgressEvent,
     planRevert,
@@ -49,10 +51,12 @@ import type {
     MilestoneData,
     MilestoneEventData,
     ProgressEventData,
+    QuarantinedRecord,
     Recipient,
     ResultTable,
     RevertEventData,
     RollSummary,
+    SetEventData,
     StateEventData,
     StoreRef,
     TrackedItemData,
@@ -76,8 +80,11 @@ import type {
     CommandResult,
     CommandUser,
 } from "../../types/commands";
+import type { LocalizedText } from "../../types/i18n";
 import { eventBase, UnitOfWork } from "./UnitOfWork";
 import { parseCommand } from "./parse";
+import { isOneOf } from "../../lib/guards";
+import { hashChars } from "../../lib/hash";
 
 /** Maximum depth of ADJUST_PROGRESS chains (item A → B → C …). */
 export const MAX_CHAIN_DEPTH = 5;
@@ -93,6 +100,92 @@ interface Run {
     env: CommandEnv;
     user: CommandUser;
     uow: UnitOfWork;
+    /** The command has a `commandId`: ids of what it creates derive from it (see `derivedIds`). */
+    idempotent: boolean;
+    /** The prefix of those ids (null without a `commandId`). */
+    idPrefix: string | null;
+    /**
+     * Effects that run once the changes are saved, outside the command queue:
+     * milestone macros (which may send commands of their own), announcements
+     * and undo macros.
+     */
+    followUps: FollowUp[];
+    /** Document deletions (reverts). Irreversible, so they run after the follow-ups. */
+    cleanups: Effect[];
+    /** Documents created by this command, deleted again if none of its changes could be saved. */
+    created: string[];
+    /**
+     * Hold every gated milestone action for GM approval (a player setting
+     * their own progress through the API, which could otherwise farm rewards).
+     */
+    holdActions?: boolean;
+}
+
+type Effect = () => Promise<void>;
+
+/** A follow-up effect, with the milestone action it carries out (if any). */
+interface FollowUp {
+    effect: Effect;
+    action: ActionResultRef | null;
+}
+
+/** A milestone action's effect, before its result is saved (see `queueActionEffects`). */
+interface DeferredEffect {
+    actionId: Id;
+    effect: Effect;
+}
+
+/** Where a milestone action's result is saved: the MILESTONE or APPROVAL event that holds it. */
+export interface ActionResultRef {
+    store: StoreRef;
+    itemId: Id;
+    eventId: Id;
+    actionId: Id;
+}
+
+/** A follow-up effect that failed; `action`: the action it carried out, still saved as applied. */
+export interface FollowUpFailure {
+    message: LocalizedText | string;
+    action: ActionResultRef | null;
+}
+
+/** What a command changed, and its follow-up effects still to run. */
+export interface PreparedCommand {
+    result: CommandResult;
+    /**
+     * Runs the follow-up effects (only after a successful command); resolves
+     * to the ones that failed (see `recordFailedActions`). Call it outside the
+     * command queue.
+     */
+    followUp: () => Promise<FollowUpFailure[]>;
+}
+
+/** Length of the prefix shared by every id a command creates. */
+const ID_PREFIX_LENGTH = 10;
+
+/**
+ * The prefix of the ids a command creates: a hash of its sender and
+ * `commandId`, so a sender can't pick ids that match someone else's
+ * documents or events.
+ */
+function idPrefix(userId: string, commandId: string): string {
+    return hashChars(`${userId}:${commandId}`, ID_PREFIX_LENGTH);
+}
+
+/**
+ * Ids for what a command creates, derived from its sender and id: a prefix
+ * plus a counter, 16 letters and digits like a Foundry id. Running the same
+ * command twice creates the same ids, so both runs write the same keys (and
+ * documents, which Foundry won't create twice).
+ */
+export function derivedIds(userId: string, commandId: string): () => string {
+    return idsWithPrefix(idPrefix(userId, commandId));
+}
+
+function idsWithPrefix(prefix: string): () => string {
+    let next = 0;
+    return () =>
+        `${prefix}${(next++).toString(36).padStart(16 - ID_PREFIX_LENGTH, "0")}`;
 }
 
 /** Items visited by the current chain, to stop ADJUST_PROGRESS loops. */
@@ -100,43 +193,202 @@ type Chain = ReadonlySet<string>;
 
 const locKey = (loc: ItemLocation) => `${storeKey(loc.store)}/${loc.itemId}`;
 
+/** Run a command and its follow-up effects (and record those that failed). */
 export async function executeCommand(
     raw: unknown,
     user: CommandUser,
     env: CommandEnv,
 ): Promise<CommandResult> {
-    const run: Run = { env, user, uow: new UnitOfWork(env.stores) };
+    const { result, followUp } = await prepareCommand(raw, user, env);
+    const failures = await followUp();
+    await recordFailedActions(failures, env);
+    const warnings = failures.map((f) => f.message);
+    return result.ok && warnings.length > 0 ? { ...result, warnings } : result;
+}
+
+const noFollowUp: PreparedCommand["followUp"] = async () => [];
+
+/**
+ * Validate, apply and save a command, leaving its follow-up effects to the
+ * caller. The GM runs this inside the command queue and the follow-ups
+ * after it, so a milestone macro that sends a command doesn't wait on the
+ * command that ran it.
+ */
+export async function prepareCommand(
+    raw: unknown,
+    user: CommandUser,
+    env: CommandEnv,
+): Promise<PreparedCommand> {
+    let run: Run | null = null;
     try {
         const command = parseCommand(raw);
+        const prefix =
+            command.commandId === undefined
+                ? null
+                : idPrefix(user.id, command.commandId);
+        run = {
+            env:
+                prefix === null
+                    ? env
+                    : { ...env, randomId: idsWithPrefix(prefix) },
+            user,
+            uow: new UnitOfWork(env.stores),
+            idempotent: prefix !== null,
+            idPrefix: prefix,
+            followUps: [],
+            cleanups: [],
+            created: [],
+        };
+        const earlier = await earlierDelivery(run, command);
+        if (earlier) return { result: earlier, followUp: noFollowUp };
         const outcome = await dispatch(run, command);
         await run.uow.commit();
+        const done = run;
         return {
-            ok: true,
-            changed: run.uow.changed(),
-            eventIds: outcome.eventIds,
-            ...(outcome.itemId && { itemId: outcome.itemId }),
-            ...(outcome.transferred && { transferred: outcome.transferred }),
-            ...(outcome.imported !== undefined && {
-                imported: outcome.imported,
-            }),
+            result: {
+                ok: true,
+                changed: run.uow.changed(),
+                eventIds: outcome.eventIds,
+                ...(outcome.itemId && { itemId: outcome.itemId }),
+                ...(outcome.transferred && {
+                    transferred: outcome.transferred,
+                }),
+                ...(outcome.imported !== undefined && {
+                    imported: outcome.imported,
+                }),
+            },
+            followUp: () => runFollowUps(done),
         };
     } catch (error) {
-        if (error instanceof CommandError) {
-            return {
-                ok: false,
-                error: {
-                    code: error.code,
-                    message: error.text,
-                    ...(error.details !== undefined && {
-                        details: error.details,
-                    }),
-                },
-            };
-        }
+        if (run) await discardCreated(run);
+        return { result: failure(error), followUp: noFollowUp };
+    }
+}
+
+function failure(error: unknown): CommandResult {
+    if (error instanceof CommandError) {
         return {
             ok: false,
-            error: { code: "FAILED", message: errorText(error) },
+            error: {
+                code: error.code,
+                message: error.text,
+                ...(error.details !== undefined && {
+                    details: error.details,
+                }),
+            },
         };
+    }
+    return {
+        ok: false,
+        error: { code: "FAILED", message: errorText(error) },
+    };
+}
+
+/**
+ * The same command (by `commandId`) already applied: for a command on an
+ * item, the events it appended there; for an import or a copy, items with
+ * its derived ids in the destination (only there when an id had to be
+ * replaced: copies that keep their ids leave no trace). Nothing is applied
+ * twice.
+ */
+async function earlierDelivery(
+    run: Run,
+    command: Command,
+): Promise<CommandResult | null> {
+    const prefix = run.idPrefix;
+    if (prefix === null) return null;
+    const duplicate = (eventIds: Id[]): CommandResult => ({
+        ok: true,
+        changed: [],
+        eventIds,
+        duplicate: true,
+    });
+    if (
+        command.type === "IMPORT_ITEMS" ||
+        (command.type === "TRANSFER" && command.mode === "COPY")
+    ) {
+        const target =
+            command.type === "IMPORT_ITEMS" ? command.store : command.dest;
+        const items = (await run.uow.itemsIfExists(target)) ?? [];
+        return items.some((i) => i.id.startsWith(prefix))
+            ? duplicate([])
+            : null;
+    }
+    if (!("itemId" in command)) return null;
+    const item = await run.uow.find({
+        store: command.store,
+        itemId: command.itemId,
+    });
+    const eventIds = (item?.history ?? [])
+        .filter((e) => e.id.startsWith(prefix))
+        .map((e) => e.id);
+    return eventIds.length > 0 ? duplicate(eventIds) : null;
+}
+
+/** Follow-ups, then cleanups; each failure is collected, not thrown. */
+async function runFollowUps(run: Run): Promise<FollowUpFailure[]> {
+    const failed: FollowUpFailure[] = [];
+    const effects = [
+        ...run.followUps,
+        ...run.cleanups.map((effect) => ({ effect, action: null })),
+    ];
+    for (const { effect, action } of effects) {
+        try {
+            await effect();
+        } catch (error) {
+            failed.push({ message: errorText(error), action });
+        }
+    }
+    return failed;
+}
+
+/**
+ * Record the milestone actions whose follow-up failed (a macro or an
+ * announcement) as FAILED, with why. Their results were saved as applied
+ * just before they ran; this completes that write, so a revert doesn't
+ * undo, or refuse to undo, something that never happened. Only the GM
+ * writes it (nothing to record on a player's own client); run it through
+ * the command queue.
+ */
+export async function recordFailedActions(
+    failures: readonly FollowUpFailure[],
+    env: CommandEnv,
+): Promise<void> {
+    if (env.withoutGM) return;
+    const uow = new UnitOfWork(env.stores);
+    for (const { action, message } of failures) {
+        if (!action) continue;
+        const loc = { store: action.store, itemId: action.itemId };
+        const item = await uow.find(loc);
+        if (!item) continue;
+        const failed = (
+            result: MilestoneActionResult,
+        ): MilestoneActionResult =>
+            result.actionId === action.actionId && result.status === "APPLIED"
+                ? { ...result, status: "FAILED", message }
+                : result;
+        await uow.put(loc.store, {
+            ...item,
+            history: item.history.map((event) => {
+                if (event.id !== action.eventId) return event;
+                if (event.kind === "MILESTONE")
+                    return { ...event, actions: event.actions.map(failed) };
+                if (event.kind === "APPROVAL")
+                    return { ...event, result: failed(event.result) };
+                return event;
+            }),
+        });
+    }
+    await uow.commit();
+}
+
+/** A failed command that saved nothing takes back the documents it created. */
+async function discardCreated(run: Run): Promise<void> {
+    if (run.created.length === 0 || run.uow.committedAny) return;
+    try {
+        await run.env.effects.deleteDocuments(run.created);
+    } catch {
+        // The command's own error is what gets reported.
     }
 }
 
@@ -155,6 +407,24 @@ function requireGM(run: Run) {
         );
 }
 
+/** Players can't change items the GM hid or locked. */
+function refuseHiddenOrLocked(item: TrackedItemData): void {
+    if (item.hidden)
+        throw new CommandError(
+            "FORBIDDEN",
+            localized("downtime-dnd5e.Error.ItemHidden"),
+        );
+    if (deriveState(item).locked)
+        throw new CommandError(
+            "LOCKED",
+            localized("downtime-dnd5e.Error.ItemLocked", { item: item.name }),
+        );
+}
+
+/** Identifies a set-aside record, to tell new ones from those already there. */
+const quarantineKey = (record: QuarantinedRecord) =>
+    `${record.path}\u0000${JSON.stringify(record.raw)}`;
+
 async function dispatch(run: Run, command: Command): Promise<Outcome> {
     switch (command.type) {
         case "USE_METHOD":
@@ -162,7 +432,7 @@ async function dispatch(run: Run, command: Command): Promise<Outcome> {
         case "ADJUST": {
             requireGM(run);
             const loc = { store: command.store, itemId: command.itemId };
-            const actorUuid = command.actorUuid ?? null;
+            const actorUuid = command.actorUuid ?? storeActor(command.store);
             const who = await contributor(run, actorUuid);
             const event = await recordProgress(
                 run,
@@ -198,11 +468,17 @@ async function dispatch(run: Run, command: Command): Promise<Outcome> {
                 ));
             if (!ownApiSet) requireGM(run);
             const loc = { store: command.store, itemId: command.itemId };
-            const who = await contributor(run, null);
+            // An owner may set progress, but not on what the GM hid or locked.
+            if (!run.user.isGM) {
+                refuseHiddenOrLocked(await run.uow.get(loc));
+                run.holdActions = true;
+            }
+            const actorUuid = storeActor(command.store);
+            const who = await contributor(run, actorUuid);
             const event = await recordProgress(
                 run,
                 loc,
-                null,
+                actorUuid,
                 new Set([locKey(loc)]),
                 (state, item) => ({
                     ...eventBase(
@@ -221,11 +497,17 @@ async function dispatch(run: Run, command: Command): Promise<Outcome> {
         }
         case "REVERT_LATEST": {
             requireGM(run);
-            const event = await revertLatest(
-                run,
-                { store: command.store, itemId: command.itemId },
-                0,
-            );
+            const loc = { store: command.store, itemId: command.itemId };
+            if (
+                command.expectedEventId !== undefined &&
+                latestProgressEvent(await run.uow.get(loc))?.id !==
+                    command.expectedEventId
+            )
+                throw new CommandError(
+                    "BLOCKED",
+                    localized("downtime-dnd5e.Error.RevertTargetChanged"),
+                );
+            const event = await revertLatest(run, loc, 0);
             return { eventIds: [event.id] };
         }
         case "RESOLVE_APPROVAL":
@@ -313,9 +595,11 @@ async function dispatch(run: Run, command: Command): Promise<Outcome> {
                 randomId: run.env.randomId,
                 t: run.env.t,
             });
-            const newlyQuarantined =
-                (parsed.value?.quarantine.length ?? 0) - item.quarantine.length;
-            if (!parsed.value || newlyQuarantined > 0) {
+            const known = new Set(item.quarantine.map(quarantineKey));
+            const newlyQuarantined = (parsed.value?.quarantine ?? []).filter(
+                (record) => !known.has(quarantineKey(record)),
+            );
+            if (!parsed.value || newlyQuarantined.length > 0) {
                 throw new CommandError(
                     "INVALID",
                     localized("downtime-dnd5e.Error.InvalidChanges"),
@@ -323,6 +607,10 @@ async function dispatch(run: Run, command: Command): Promise<Outcome> {
                 );
             }
             await run.uow.put(loc.store, parsed.value);
+            // Only a change of bounds clamps (not data that was already outside them).
+            const { min, max } = parsed.value.progress;
+            if (min !== item.progress.min || max !== item.progress.max)
+                await clampToBounds(run, loc);
             return { eventIds: [] };
         }
         case "DELETE_ITEM":
@@ -379,6 +667,11 @@ async function contributor(
         userName: run.user.name,
         userWasGM: run.user.isGM,
     };
+}
+
+/** An actor store's actor: who a change made without an actor counts as, as for method use. */
+function storeActor(store: StoreRef): string | null {
+    return store.kind === "ACTOR" ? store.actorUuid : null;
 }
 
 async function existingActors(run: Run, uuids: string[]): Promise<string[]> {
@@ -494,11 +787,7 @@ async function useMethod(
 
     const who = await contributor(run, actorUuid);
     const usage = currentTier(item, method.id, who);
-    if (
-        usage &&
-        (usage.tier.kind === "DISABLE" || usage.tier.kind === "HIDE") &&
-        !user.isGM
-    )
+    if (usage && isOneOf(usage.tier, "kind", ["DISABLE", "HIDE"]) && !user.isGM)
         throw new CommandError(
             "UNAVAILABLE",
             usage.tier.kind === "DISABLE" && usage.tier.hint
@@ -700,10 +989,32 @@ async function recordProgress<E extends ProgressEventData>(
         before,
         after,
         state.milestoneFires,
+        state.peak,
     )) {
         await fireMilestone(run, loc, milestone, event, actorUuid, chain);
     }
     return event;
+}
+
+/**
+ * After the bounds change, record the clamp as a SET so the fold, later
+ * deltas (computed from the clamped value) and milestones agree. `before` is
+ * the value shown before, so the SET doesn't count as lowering progress.
+ */
+async function clampToBounds(run: Run, loc: ItemLocation): Promise<void> {
+    const state = deriveState(await run.uow.get(loc));
+    if (state.rawValue === state.value) return;
+    await run.uow.append<SetEventData>(loc, {
+        ...eventBase(
+            run.env.randomId(),
+            run.env.now(),
+            await contributor(run, null),
+        ),
+        kind: "SET",
+        reason: "MANUAL",
+        value: state.value,
+        before: state.value,
+    });
 }
 
 function blankResult(
@@ -720,6 +1031,9 @@ function blankResult(
         createdItems: [],
         adjustedEvent: null,
         recipientUuids: [],
+        // Kept so the action can be undone after it's edited or removed.
+        ...(action.kind === "MACRO" &&
+            action.undoMacroUuid && { undoMacroUuid: action.undoMacroUuid }),
     };
 }
 
@@ -729,6 +1043,8 @@ function needsApproval(
     action: MilestoneAction,
 ): boolean {
     if (UNGATED_ACTIONS.has(action.kind)) return false;
+    // Grants, effects, macros and writes to other items need the GM's permissions.
+    if (run.env.withoutGM || run.holdActions) return true;
     const recipient = actionRecipient(action);
     if (
         recipient &&
@@ -754,6 +1070,7 @@ async function fireMilestone(
 ): Promise<MilestoneEventData> {
     const item = await run.uow.get(loc);
     const results: MilestoneActionResult[] = [];
+    const deferred: DeferredEffect[] = [];
     for (const action of milestone.actions) {
         if (needsApproval(run, item, action)) {
             results.push(blankResult(action, "PENDING_APPROVAL"));
@@ -768,10 +1085,12 @@ async function fireMilestone(
                 actorUuid,
                 chain,
                 null,
+                cause.seq,
+                deferred,
             ),
         );
     }
-    return run.uow.append<MilestoneEventData>(loc, {
+    const event = await run.uow.append<MilestoneEventData>(loc, {
         ...eventBase(
             run.env.randomId(),
             run.env.now(),
@@ -781,16 +1100,43 @@ async function fireMilestone(
         milestoneId: milestone.id,
         causeEventId: cause.id,
         actions: results,
+        milestone: {
+            label: milestone.label,
+            at: milestone.at,
+            revertWithCause: milestone.revertWithCause,
+        },
     });
+    queueActionEffects(run, loc, event.id, deferred);
+    return event;
 }
 
-/** Resolve recipient actor uuids. Throws CommandError("FAILED") with a reason when there are none. */
+/** Queue actions' effects as follow-ups, with the event that holds their results. */
+function queueActionEffects(
+    run: Run,
+    loc: ItemLocation,
+    eventId: Id,
+    deferred: readonly DeferredEffect[],
+): void {
+    for (const { actionId, effect } of deferred)
+        run.followUps.push({
+            effect,
+            action: { store: loc.store, itemId: loc.itemId, eventId, actionId },
+        });
+}
+
+/**
+ * Resolve recipient actor uuids. Throws CommandError("FAILED") with a reason
+ * when there are none. Contributors are counted as of the firing: up to and
+ * including the cause event (`causeSeq`), so approving later, or a second
+ * EVERY firing from the same change, sees the same contributors.
+ */
 async function resolveRecipients(
     run: Run,
     loc: ItemLocation,
     milestone: MilestoneData,
     recipient: Recipient,
     actorUuid: string | null,
+    causeSeq: number | null,
 ): Promise<string[]> {
     let uuids: string[];
     switch (recipient.type) {
@@ -815,7 +1161,12 @@ async function resolveRecipients(
             break;
         case "CONTRIBUTORS": {
             const item = await run.uow.get(loc);
-            uuids = eligibleContributors(item, milestone.id, recipient.filter)
+            uuids = eligibleContributors(
+                item,
+                milestone.id,
+                recipient.filter,
+                causeSeq === null ? undefined : causeSeq + 1,
+            )
                 .map((c) => c.contributor.actorUuid)
                 .filter((uuid): uuid is string => uuid !== null);
             break;
@@ -838,9 +1189,15 @@ async function executeAction(
     actorUuid: string | null,
     chain: Chain,
     pickedRecipients: string[] | null,
+    /** seq of the progress event that fired the milestone, null if unknown. */
+    causeSeq: number | null,
+    /** Collects effects that run after the save (see `queueActionEffects`). */
+    deferred: DeferredEffect[],
 ): Promise<MilestoneActionResult> {
     const result = blankResult(action, "APPLIED");
     const item = await run.uow.get(loc);
+    const defer = (effect: Effect) =>
+        deferred.push({ actionId: action.id, effect });
     const ctx: ActionExecutionContext = {
         store: loc.store,
         item,
@@ -850,36 +1207,50 @@ async function executeAction(
     };
     const recipients = async (recipient: Recipient) =>
         pickedRecipients ??
-        resolveRecipients(run, loc, milestone, recipient, actorUuid);
+        resolveRecipients(run, loc, milestone, recipient, actorUuid, causeSeq);
 
     try {
         switch (action.kind) {
             case "COMPLETE":
             case "LOCK":
                 break;
-            case "ANNOUNCE":
-                await run.env.effects.announce(
-                    action.message,
-                    action.audience,
-                    ctx,
+            case "ANNOUNCE": {
+                // Posted once the milestone is saved (see Run.followUps).
+                const messageId = run.idempotent
+                    ? run.env.randomId()
+                    : undefined;
+                defer(() =>
+                    run.env.effects.announce(
+                        action.message,
+                        action.audience,
+                        ctx,
+                        messageId,
+                    ),
                 );
                 break;
+            }
             case "GRANT_ITEM":
             case "APPLY_EFFECT": {
                 result.recipientUuids = await recipients(action.recipient);
                 for (const uuid of result.recipientUuids) {
+                    const documentId = run.idempotent
+                        ? run.env.randomId()
+                        : undefined;
                     const created =
                         action.kind === "GRANT_ITEM"
                             ? await run.env.effects.grantItem(
                                   action.sourceUuid,
                                   action.quantity,
                                   uuid,
+                                  documentId,
                               )
                             : await run.env.effects.applyEffect(
                                   action.sourceUuid,
                                   uuid,
+                                  documentId,
                               );
                     result.createdUuids.push(...created);
+                    run.created.push(...created);
                 }
                 break;
             }
@@ -906,6 +1277,14 @@ async function executeAction(
                         action.template,
                         run.env.randomId(),
                     );
+                    // Never replace an item (ids derived from a command id could repeat one).
+                    if (await run.uow.find({ store, itemId: created.id }))
+                        throw new CommandError(
+                            "FAILED",
+                            localized("downtime-dnd5e.Error.ItemIdTaken", {
+                                id: created.id,
+                            }),
+                        );
                     await run.uow.put(store, created);
                     result.createdItems.push({ store, itemId: created.id });
                 }
@@ -950,10 +1329,15 @@ async function executeAction(
                 break;
             }
             case "MACRO":
-                await run.env.effects.runMacro(action.macroUuid, {
-                    ...ctx,
-                    undo: false,
-                });
+                // Runs once the milestone is saved, outside the command queue,
+                // so the macro can use the module API (see Run.followUps).
+                // Saved as applied; `recordFailedActions` corrects that if it throws.
+                defer(() =>
+                    run.env.effects.runMacro(action.macroUuid, {
+                        ...ctx,
+                        undo: false,
+                    }),
+                );
                 break;
         }
     } catch (error) {
@@ -1036,9 +1420,10 @@ async function resolveApproval(
     const cause = item.history.find(
         (e) => e.id === milestoneEvent.causeEventId,
     );
-    const actorUuid = cause?.contributor.actorUuid ?? null;
+    const actorUuid = cause?.contributor.actorUuid ?? storeActor(loc.store);
 
     let result: MilestoneActionResult;
+    const deferred: DeferredEffect[] = [];
     if (!command.approved) {
         result = { ...current, status: "REJECTED" };
     } else if (!milestone || !action) {
@@ -1074,6 +1459,9 @@ async function resolveApproval(
             actorUuid,
             new Set([locKey(loc)]),
             picked,
+            // As of the firing, not of the approval.
+            cause?.seq ?? milestoneEvent.seq - 1,
+            deferred,
         );
     }
 
@@ -1089,6 +1477,7 @@ async function resolveApproval(
         approved: command.approved,
         result,
     });
+    queueActionEffects(run, loc, event.id, deferred);
     return { eventIds: [event.id] };
 }
 
@@ -1098,24 +1487,8 @@ function revertContext(run: Run): RevertContext {
     const ctx: RevertContext = {
         trackedItemHasHistory: async (location) =>
             hasOwnHistory(await run.uow.find(location)),
-        checkAdjustment: async (target, eventId) => {
-            const item = await run.uow.find(target);
-            if (!item) return { ok: true }; // already gone: nothing to undo
-            if (latestProgressEvent(item)?.id !== eventId)
-                return {
-                    ok: false,
-                    notLatest: true,
-                    reason: `${item.name} has newer changes`,
-                };
-            const plan = await planRevert(item, ctx);
-            if (plan && !canRevert(plan))
-                return {
-                    ok: false,
-                    notLatest: false,
-                    reason: `${item.name} can't be reverted`,
-                };
-            return { ok: true };
-        },
+        checkAdjustment: async (target, eventId) =>
+            checkAdjustmentOn(await run.uow.find(target), eventId, ctx),
     };
     return ctx;
 }
@@ -1149,10 +1522,15 @@ async function revertLatest(
             case "DERIVED":
             case "NONE":
                 break;
-            case "DELETE_DOCUMENTS":
-                if (step.uuids.length > 0)
-                    await run.env.effects.deleteDocuments(step.uuids);
+            case "DELETE_DOCUMENTS": {
+                // Irreversible: only once the revert is saved, after the undo macros.
+                const { uuids } = step;
+                if (uuids.length > 0)
+                    run.cleanups.push(() =>
+                        run.env.effects.deleteDocuments(uuids),
+                    );
                 break;
+            }
             case "DELETE_TRACKED_ITEMS":
                 for (const created of step.items) {
                     if (await run.uow.find(created))
@@ -1170,23 +1548,31 @@ async function revertLatest(
                 break;
             }
             case "RUN_UNDO_MACRO": {
+                // Planned from this event, so it's in the history.
                 const milestoneEvent = item.history.find(
-                    (e) => e.id === step.milestoneEventId,
-                ) as MilestoneEventData | undefined;
-                const milestone = item.milestones.find(
-                    (m) => m.id === milestoneEvent?.milestoneId,
+                    (e): e is MilestoneEventData =>
+                        e.kind === "MILESTONE" &&
+                        e.id === step.milestoneEventId,
                 );
-                const action = milestone?.actions.find(
-                    (a) => a.id === step.actionId,
-                );
-                if (!milestone || !action) break;
-                await run.env.effects.runMacro(step.macroUuid, {
+                if (!milestoneEvent) break;
+                // The action may have been edited or removed since it ran;
+                // its undo macro (from when it ran) still runs, without it.
+                const action = item.milestones
+                    .find((m) => m.id === milestoneEvent.milestoneId)
+                    ?.actions.find((a) => a.id === step.actionId);
+                // Runs once the revert is saved, outside the command queue (see Run.followUps).
+                const macroUuid = step.macroUuid;
+                const undoCtx = {
                     store: loc.store,
                     item,
-                    milestoneId: milestone.id,
-                    action,
+                    milestoneId: milestoneEvent.milestoneId,
+                    action: action?.kind === "MACRO" ? action : null,
                     triggeringActorUuid: plan.target.contributor.actorUuid,
                     undo: true,
+                };
+                run.followUps.push({
+                    effect: () => run.env.effects.runMacro(macroUuid, undoCtx),
+                    action: null,
                 });
                 break;
             }
@@ -1218,10 +1604,21 @@ async function createTrackedItem(
         typeof data === "object" && data !== null
             ? (data as Record<string, unknown>)
             : {};
-    const requestedId =
-        typeof raw.id === "string" && raw.id.length > 0 && !existing.has(raw.id)
-            ? raw.id
-            : run.env.randomId();
+    // Ids become update paths (`items.<id>`), so only safe ones are kept.
+    const wanted =
+        typeof raw.id === "string" && isStorageKey(raw.id) ? raw.id : null;
+    // The same command delivered again: it created that item. (The API
+    // leaves a taken id out, for a copy with a new one.)
+    if (wanted !== null && existing.has(wanted) && run.idempotent)
+        return { eventIds: [], itemId: wanted };
+    const requested = wanted !== null && !existing.has(wanted) ? wanted : null;
+    let generated = requested === null ? run.env.randomId() : null;
+    if (generated !== null && existing.has(generated)) {
+        // The same command delivered again (ids derive from its id): already created.
+        if (run.idempotent) return { eventIds: [], itemId: generated };
+        while (existing.has(generated)) generated = run.env.randomId();
+    }
+    const requestedId = requested ?? generated!;
     const parsed = parseTrackedItem(
         { history: [], ...raw, schemaVersion: SCHEMA_VERSION, id: requestedId },
         { randomId: run.env.randomId, t: run.env.t },
@@ -1237,6 +1634,11 @@ async function createTrackedItem(
             "INVALID",
             localized("downtime-dnd5e.Error.ItemInvalidParts"),
             parsed.issues.filter((i) => i.severity !== "repaired"),
+        );
+    if (parsed.value.history.some((event) => !isStorageKey(event.id)))
+        throw new CommandError(
+            "INVALID",
+            localized("downtime-dnd5e.Error.InvalidItem"),
         );
     await run.uow.put(store, parsed.value);
     return { eventIds: [], itemId: parsed.value.id };
@@ -1392,6 +1794,9 @@ async function moveMethodCommand(
                 }),
             );
     }
+    // A moved method leaves its source store: write that store last.
+    if (!command.copy && storeKey(from.store) !== storeKey(to.store))
+        run.uow.commitLast(from.store);
     await run.uow.put(from.store, moved.source);
     if (locKey(from) !== locKey(to)) await run.uow.put(to.store, moved.target);
     return { eventIds: [] };

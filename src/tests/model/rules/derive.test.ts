@@ -153,6 +153,46 @@ describe("deriveState", () => {
     });
 });
 
+describe("peak", () => {
+    const open = { target: null, min: null, max: null };
+
+    it("is the highest value reached; nudging down doesn't lower it", () => {
+        const history = new HistoryBuilder(open)
+            .method("e1", 8)
+            .adjust("e2", -3)
+            .method("e3", 1).events;
+        expect(deriveState(item({ history, progress: open }))).toMatchObject({
+            value: 6,
+            peak: 8,
+        });
+    });
+
+    it("restarts from a SET that lowers progress, not from one that raises it", () => {
+        const lowered = new HistoryBuilder(open)
+            .method("e1", 16)
+            .set("e2", 2)
+            .method("e3", 3).events;
+        expect(
+            deriveState(item({ history: lowered, progress: open })).peak,
+        ).toBe(5);
+        const raised = new HistoryBuilder(open)
+            .method("e1", 16)
+            .adjust("e2", -10)
+            .set("e3", 12).events;
+        expect(
+            deriveState(item({ history: raised, progress: open })).peak,
+        ).toBe(16);
+    });
+
+    it("drops reverted events", () => {
+        const history = new HistoryBuilder(open)
+            .method("e1", 4)
+            .method("e2", 8)
+            .revert("r1", "e2", []).events;
+        expect(deriveState(item({ history, progress: open })).peak).toBe(4);
+    });
+});
+
 describe("reverts", () => {
     it("removes the reverted event and its reverted milestones from the fold", () => {
         const history = new HistoryBuilder()

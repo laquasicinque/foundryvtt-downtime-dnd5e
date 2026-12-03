@@ -2,9 +2,6 @@
 import type { RollLike } from "./rolls";
 import type { RollSummary } from "./data";
 
-/** A dnd5e activity, as the roll adapters (ours and other modules') get it. */
-export type Activity5e = Dnd5e.latest.Activity;
-
 export interface ActivityRollResult {
     /** The (evaluated) roll; attached to the downtime card later. */
     roll: RollLike;

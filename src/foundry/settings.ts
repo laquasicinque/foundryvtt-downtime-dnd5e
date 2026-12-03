@@ -1,5 +1,6 @@
 /** This module's settings, plus the core settings it reads. */
 import { CONSTANTS } from "../constants";
+import { offHook, onHook } from "./hooks";
 
 /** This module's settings and the type of each value. */
 export interface ModuleSettings {
@@ -38,6 +39,22 @@ export async function setSetting<K extends SettingKey>(
     value: ModuleSettings[K],
 ): Promise<void> {
     await game.settings.set(CONSTANTS.MODULE_ID, key, value);
+}
+
+/**
+ * Run `fn` whenever this module's world setting `key` changes (on every
+ * client). Returns the unsubscribe function (use in $effect).
+ */
+export function onSettingChange(key: SettingKey, fn: () => void): () => void {
+    const id = `${CONSTANTS.MODULE_ID}.${key}`;
+    const listener = (setting: unknown) => {
+        if ((setting as { key?: string }).key === id) fn();
+    };
+    const hooks = ["createSetting", "updateSetting", "deleteSetting"] as const;
+    const ids = hooks.map((hook) => [hook, onHook(hook, listener)] as const);
+    return () => {
+        for (const [hook, hookId] of ids) offHook(hook, hookId);
+    };
 }
 
 export function registerSetting<K extends SettingKey>(

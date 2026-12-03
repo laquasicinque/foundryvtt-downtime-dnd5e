@@ -71,7 +71,11 @@ declare namespace Foundry.v14 {
     interface DocumentClass<T extends Document> {
         new (data?: object): T;
         readonly prototype: T;
-        create(data: object): Promise<T | undefined>;
+        /** `keepId`: create with the `_id` in `data` (fails if it's taken). */
+        create(
+            data: object,
+            operation?: { keepId?: boolean },
+        ): Promise<T | undefined>;
     }
 
     /** A compendium index entry (what `fromUuidSync` gives for unloaded compendium documents). */
@@ -96,6 +100,14 @@ declare namespace Foundry.v14 {
     interface TokenDocument extends Document {
         /** The token's own changes to its actor (unlinked tokens). */
         readonly delta: ActorDelta | null;
+        /** Linked to its world actor (false: the token has a synthetic actor of its own). */
+        readonly actorLink: boolean;
+        /** The token's actor: the world actor if linked, its synthetic actor if not. */
+        readonly actor: Actor | null;
+    }
+
+    interface Scene extends Document {
+        readonly tokens: Collection<TokenDocument>;
     }
 
     interface ActorDelta extends Document {}
@@ -157,7 +169,8 @@ declare namespace Foundry.v14 {
         readonly total: number | undefined;
         readonly dice: readonly DiceTerm[];
         readonly options: { rollMode?: string } & Record<string, unknown>;
-        evaluate(): Promise<this>;
+        /** `allowInteractive` (default true): may prompt for manual dice entry. */
+        evaluate(options?: { allowInteractive?: boolean }): Promise<this>;
         /** The roll as chat HTML. */
         render(): Promise<string>;
     }
@@ -249,6 +262,10 @@ declare namespace Foundry.v14 {
     }
 
     interface DialogV2Class {
+        /**
+         * Resolves to what `ok.callback` returns; to the button's action
+         * (e.g. "ok") when it returns null or undefined; null if closed.
+         */
         prompt<T>(
             options: DialogV2Options & {
                 ok?: {
@@ -256,7 +273,7 @@ declare namespace Foundry.v14 {
                     callback?: (event: Event, button: DialogButton) => T;
                 };
             },
-        ): Promise<T | null>;
+        ): Promise<NonNullable<T> | string | null>;
         confirm(options: DialogV2Options): Promise<boolean | null>;
     }
 
@@ -276,6 +293,48 @@ declare namespace Foundry.v14 {
 
     interface FilePicker {
         render(options: ApplicationRenderOptions): Promise<this>;
+    }
+
+    /** `HTMLProseMirrorElement.create`'s config (the parts this module sets). */
+    interface ProseMirrorInputConfig {
+        name: string;
+        /** Raw HTML to edit. Put in the DOM as is: clean it first. */
+        value: string;
+        /** false: always active (no edit button). */
+        toggled: boolean;
+        collaborate: boolean;
+        /** In pixels. */
+        height?: number;
+    }
+
+    /** The `<prose-mirror>` element. Fires `plugins` (a CustomEvent whose `detail` is the plugin map) while activating, and `change` on save. */
+    interface HTMLProseMirrorElement extends HTMLElement {
+        /** The current HTML (the live editor content while active). */
+        value: string;
+        disabled: boolean;
+    }
+
+    // ProseMirror, as far as a plugin that watches document changes needs it.
+    interface ProseMirrorNode {
+        readonly content: unknown;
+        eq(other: ProseMirrorNode): boolean;
+    }
+
+    interface ProseMirrorEditorState {
+        readonly doc: ProseMirrorNode;
+    }
+
+    interface ProseMirrorEditorView {
+        readonly state: ProseMirrorEditorState;
+    }
+
+    interface ProseMirrorPluginSpec {
+        view?: (view: ProseMirrorEditorView) => {
+            update?(
+                view: ProseMirrorEditorView,
+                previous: ProseMirrorEditorState,
+            ): void;
+        };
     }
 
     // ── Game, UI and configuration ───────────────────────────────────────────
@@ -319,6 +378,7 @@ declare namespace Foundry.v14 {
         readonly user: User;
         readonly users: Collection<User> & { readonly activeGM: User | null };
         readonly actors: Collection<Actor>;
+        readonly scenes: Collection<Scene>;
         readonly items: Collection<Item>;
         readonly macros: Collection<Macro>;
         readonly journal: Collection<JournalEntry>;
@@ -338,7 +398,11 @@ declare namespace Foundry.v14 {
     }
 
     /** Returns the reply, or a promise of it. */
-    type QueryHandler = (data: unknown, options: { user: User }) => unknown;
+    /** `timeout`: how long the sender waits for the reply (ms), if it set one. */
+    type QueryHandler = (
+        data: unknown,
+        options: { user: User; timeout?: number },
+    ) => unknown;
 
     interface Config {
         readonly queries: Record<string, QueryHandler>;
@@ -361,6 +425,8 @@ declare namespace Foundry.v14 {
         readonly utils: {
             randomID(length?: number): string;
             escapeHTML(value: string): string;
+            /** Keeps only allowed tags and attributes (no scripts, event handlers or `javascript:` URLs). */
+            cleanHTML(raw: string): string;
             getProperty(object: object, path: string): unknown;
             setProperty(object: object, path: string, value: unknown): boolean;
             saveDataToFile(data: string, type: string, filename: string): void;
@@ -368,6 +434,15 @@ declare namespace Foundry.v14 {
             isNewerVersion(v1: string | number, v0: string | number): boolean;
         };
         readonly dice: { readonly Roll: RollClass };
+        readonly prosemirror: {
+            readonly state: {
+                readonly Plugin: new (spec: ProseMirrorPluginSpec) => object;
+            };
+            readonly dom: {
+                /** A document fragment as an HTML string. */
+                serializeString(content: unknown): string;
+            };
+        };
         readonly documents: {
             readonly Actor: DocumentClass<Actor>;
             readonly Item: DocumentClass<Item>;
@@ -378,6 +453,8 @@ declare namespace Foundry.v14 {
             readonly operators: {
                 /** Marks a key for deletion in update data (v14; earlier versions use `-=key`). */
                 readonly ForcedDeletion: new () => object;
+                /** Marks a value that replaces the stored one outright instead of merging into it. */
+                readonly ForcedReplacement: { create(value: unknown): object };
             };
         };
         readonly applications: {
@@ -397,11 +474,26 @@ declare namespace Foundry.v14 {
                 readonly TextEditor: {
                     readonly implementation: {
                         getDragEventData(event: DragEvent): unknown;
+                        /**
+                         * Content links, inline rolls, embeds… Doesn't sanitise: it
+                         * parses `content` in the live document, so clean it first.
+                         */
+                        enrichHTML(
+                            content: string,
+                            options?: { secrets?: boolean },
+                        ): Promise<string>;
                     };
                 };
                 readonly FormDataExtended: new (
                     form: HTMLFormElement,
                 ) => object;
+            };
+            readonly elements: {
+                readonly HTMLProseMirrorElement: {
+                    create(
+                        config: ProseMirrorInputConfig,
+                    ): HTMLProseMirrorElement;
+                };
             };
             readonly apps: {
                 readonly FilePicker: {

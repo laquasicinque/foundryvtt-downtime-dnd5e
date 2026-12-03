@@ -10,7 +10,7 @@ import {
     parseTrackedItem,
     type ParseResult,
 } from "../normalize/item";
-import type { Issue } from "../normalize/fields";
+import { isStorageKey, type Issue } from "../normalize/fields";
 import type {
     CategoryData,
     QuarantinedRecord,
@@ -33,7 +33,7 @@ export interface V1MigrationContext {
     /**
      * Whether a V1 audit `actionName` was produced by using the method (vs. a
      * manual edit or the API). V1 logged rolls as "Roll <thing>", fixed
-     * increments under the item's name, and macros as "Macro".
+     * increments as the localised "Fixed Value" style name, and macros as "Macro".
      */
     isMethodAction: (
         actionName: string,
@@ -44,6 +44,14 @@ export interface V1MigrationContext {
     now: () => number;
     /** Reason on the reconciling SET event: MIGRATION (default) or IMPORT (V1 files). */
     reconcileReason?: "MIGRATION" | "IMPORT";
+    /**
+     * The actor whose store is migrated (null for the world). V1 entries in an
+     * actor's store are that actor's progress, so they're attributed to it
+     * (unless a GM made them) and its owners see them as their own.
+     */
+    actor?: { uuid: string; name: string | null } | null;
+    /** The user a V1 entry's user name belongs to, if they still exist. */
+    resolveUser?: (name: string) => { id: string; isGM: boolean } | null;
 }
 
 const ICON_DEFAULT = "icons/svg/book.svg";
@@ -109,7 +117,8 @@ function v1Method(
     quarantine: QuarantinedRecord[],
 ): Raw | null {
     const style = str(raw.progressionStyle) ?? "";
-    const dc = parseFinite(raw.dc);
+    // V1 checked `if (item.dc)`: a DC of 0 meant "no DC" (add the roll total).
+    const dc = parseFinite(raw.dc) || null;
     const img = str(raw.chat_icon);
     const base = {
         id: METHOD_ID,
@@ -194,24 +203,26 @@ function v1Method(
     return null;
 }
 
-function v1Contributor(raw: unknown) {
+function v1Contributor(raw: unknown, ctx: V1MigrationContext) {
     // V1: a user name string. The unreleased V2: { name, id }.
-    if (isRecord(raw)) {
-        return {
-            actorUuid: null,
-            actorName: null,
-            userId: str(raw.id),
-            userName: str(raw.name),
-            userWasGM: false,
-        };
-    }
+    const userName = str(isRecord(raw) ? raw.name : raw);
+    const user = userName ? (ctx.resolveUser?.(userName) ?? null) : null;
+    const userId = (isRecord(raw) ? str(raw.id) : null) ?? user?.id ?? null;
+    const byGM = user?.isGM ?? false;
+    const actor = byGM ? null : (ctx.actor ?? null);
     return {
-        actorUuid: null,
-        actorName: null,
-        userId: null,
-        userName: str(raw),
-        userWasGM: false,
+        actorUuid: actor?.uuid ?? null,
+        actorName: actor?.name ?? null,
+        userId,
+        userName,
+        userWasGM: byGM,
     };
+}
+
+/** A V1 id, if it's usable as a storage key; otherwise a new one. */
+function storageId(raw: unknown, ctx: V1MigrationContext): string {
+    const id = str(raw);
+    return id && isStorageKey(id) ? id : ctx.randomId();
 }
 
 const SYSTEM_CONTRIBUTOR = {
@@ -239,9 +250,12 @@ export function migrateV1Item(
     const storedProgress = toNumber(raw.progress, 0);
     const method = v1Method(raw, ctx, quarantine);
 
-    // Audit entries → LEGACY events, in original order.
+    // Audit entries → LEGACY events, in original order. Ids must be unique
+    // here: a repeated one would be set aside by the normaliser after the
+    // value was reconciled.
     const changes = Array.isArray(raw.changes) ? raw.changes : [];
     const history: Raw[] = [];
+    const eventIds = new Set<string>();
     changes.forEach((change, index) => {
         if (!isRecord(change)) {
             quarantine.push({
@@ -262,12 +276,15 @@ export function migrateV1Item(
             return;
         }
         const actionName = str(change.actionName) ?? "";
+        let eventId = storageId(change.id, ctx);
+        while (eventIds.has(eventId)) eventId = ctx.randomId();
+        eventIds.add(eventId);
         history.push({
-            id: str(change.id) ?? ctx.randomId(),
+            id: eventId,
             kind: "LEGACY",
             seq: history.length,
             timestamp: change.timestamp,
-            contributor: v1Contributor(change.user),
+            contributor: v1Contributor(change.user, ctx),
             dismissed: change.dismissed === true,
             note: str(change.note),
             actionName,
@@ -357,7 +374,7 @@ export function migrateV1Item(
 
     const v3 = {
         schemaVersion: SCHEMA_VERSION,
-        id: str(raw.id) ?? ctx.randomId(),
+        id: storageId(raw.id, ctx),
         name: str(raw.name) ?? ctx.t("downtime-dnd5e.Data.Unnamed"),
         img: str(raw.img) ?? ICON_DEFAULT,
         description: typeof raw.description === "string" ? raw.description : "",

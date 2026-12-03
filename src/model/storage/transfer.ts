@@ -14,8 +14,10 @@ import { remapRefs, resolveRef, type RefContext } from "../rules/refs";
 import type {
     CategoryData,
     Id,
+    ItemLocation,
     ItemRef,
     MilestoneAction,
+    MilestoneActionResult,
     StoreRef,
     TrackedItemData,
 } from "../../types/data";
@@ -317,6 +319,15 @@ export function planTransfer(
         }
     }
 
+    // The selected items' category, if one was chosen (a drop) and the destination has it.
+    const chosen = choices.categoryId;
+    const chosenCategory =
+        chosen === null ||
+        (chosen !== undefined &&
+            input.destCategories.some((c) => c.id === chosen))
+            ? { id: chosen }
+            : null;
+
     // Categories by name.
     const destCategories = [...input.destCategories];
     const categoryIssues = new Map<string, CategoryIssue>();
@@ -352,6 +363,18 @@ export function planTransfer(
                 issue.site,
             );
 
+    // History follows moved items: what milestones created or adjusted among
+    // them is in the destination now (so reverting still undoes it).
+    const movedTo = new Map(
+        entries
+            .filter((e) => e.mode === "MOVE")
+            .map((e) => [e.sourceId, e.destId]),
+    );
+    const relocate = (item: TrackedItemData) =>
+        sameStore
+            ? item
+            : relocateHistory(item, input.source, input.dest, movedTo);
+
     const create: TrackedItemData[] = [];
     for (const entry of entries) {
         let item = byId.get(entry.sourceId)!;
@@ -360,11 +383,14 @@ export function planTransfer(
         for (const issue of recipients)
             if (issue.itemId === item.id && issue.choice === "SWITCH")
                 item = switchRecipient(item, issue.milestoneId, issue.actionId);
-        item = remapRefs(item, idMap);
+        item = relocate(remapRefs(item, idMap));
         create.push({
             ...item,
             id: entry.destId,
-            categoryId: categoryFor(item),
+            categoryId:
+                entry.why === "SELECTED" && chosenCategory
+                    ? chosenCategory.id
+                    : categoryFor(item),
             ...(entry.mode === "COPY" && { history: [] }),
         });
     }
@@ -372,13 +398,17 @@ export function planTransfer(
     const moved = entries
         .filter((e) => e.mode === "MOVE")
         .map((e) => e.sourceId);
+    // Items staying behind: references removed (copies have theirs removed
+    // in the copy), history relocated.
     const updateSource: TrackedItemData[] = [];
-    for (const [itemId, sites] of removals) {
-        if (set.has(itemId)) continue;
-        let item = byId.get(itemId);
-        if (!item) continue;
-        for (const site of sites) item = removeRefSite(item, site);
-        updateSource.push(item);
+    for (const original of input.sourceItems) {
+        if (movedTo.has(original.id)) continue;
+        let item = original;
+        if (!set.has(item.id))
+            for (const site of removals.get(item.id) ?? [])
+                item = removeRefSite(item, site);
+        item = relocate(item);
+        if (item !== original) updateSource.push(item);
     }
 
     return {
@@ -396,6 +426,45 @@ export function planTransfer(
                     : null,
         },
     };
+}
+
+/**
+ * The item with history locations (tracked items its milestones created,
+ * events they wrote on other items) that point at moved items pointed at
+ * where those went. The same object if none do.
+ */
+export function relocateHistory(
+    item: TrackedItemData,
+    from: StoreRef,
+    to: StoreRef,
+    moved: ReadonlyMap<Id, Id>,
+): TrackedItemData {
+    const fromKey = storeKey(from);
+    let changed = false;
+    const move = <L extends ItemLocation>(location: L): L => {
+        const destId =
+            storeKey(location.store) === fromKey
+                ? moved.get(location.itemId)
+                : undefined;
+        if (destId === undefined) return location;
+        changed = true;
+        return { ...location, store: to, itemId: destId };
+    };
+    const relocate = (
+        result: MilestoneActionResult,
+    ): MilestoneActionResult => ({
+        ...result,
+        createdItems: result.createdItems.map(move),
+        adjustedEvent: result.adjustedEvent && move(result.adjustedEvent),
+    });
+    const history = item.history.map((event) => {
+        if (event.kind === "MILESTONE")
+            return { ...event, actions: event.actions.map(relocate) };
+        if (event.kind === "APPROVAL")
+            return { ...event, result: relocate(event.result) };
+        return event;
+    });
+    return changed ? { ...item, history } : item;
 }
 
 function ownsRecipient(action: MilestoneAction): boolean {

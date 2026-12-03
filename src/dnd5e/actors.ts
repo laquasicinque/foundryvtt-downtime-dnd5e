@@ -1,6 +1,6 @@
 /** What the module reads from a dnd5e actor: skills, abilities, tools and items. */
 import type { ActorItemView, ActorView } from "../types/actors";
-import type { Activity5e } from "../types/activities";
+import type { Activity5e } from "./activityAdapters";
 import { type Actor, actorDocument } from "../foundry/actors";
 import { localize } from "../foundry/i18n";
 import { asItem, type Item, itemDocument } from "../foundry/items";

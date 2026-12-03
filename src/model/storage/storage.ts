@@ -5,6 +5,7 @@
  * small diff. Items are keyed by id; order is store-level.
  */
 import {
+    historyNeedsRewrite,
     parseCategory,
     parseTrackedItem,
     type ParseResult,
@@ -69,10 +70,19 @@ export interface StorageDeleteOperation {
 
 export type StorageOp = StorageSetOperation | StorageDeleteOperation;
 
+/** Lists whose unreadable entries are set aside on read (into `quarantine`). */
+const SET_ASIDE_LISTS = new Set(["methods", "milestones", "requirements"]);
+
 /**
  * Operations to go from `before` to `after` for one item: appended/changed
  * events are written individually, config fields are written when changed.
  * Events are immutable, except `dismissed` and `note`, which are rewritten.
+ *
+ * What the normaliser did on read is only in memory: entries set aside from a
+ * list, and `hidden` forced on by an unreadable requirement. Writing such a
+ * list drops the broken entries from storage, so `quarantine` (and, with
+ * requirements, `hidden`) are written along with it. A renumbered history is
+ * written in full so its repaired order sticks.
  */
 export function diffTrackedItem(
     before: TrackedItemData | null,
@@ -92,13 +102,22 @@ export function diffTrackedItem(
         else if (!sameJson(beforeConfig[key], afterConfig[key]))
             ops.push({ kind: "set", path: [key], value: afterConfig[key] });
     }
+    const written = new Set(ops.map((op) => op.path[0]));
+    const alsoWrite = (key: "quarantine" | "hidden") => {
+        if (!written.has(key))
+            ops.push({ kind: "set", path: [key], value: after[key] });
+    };
+    if ([...written].some((key) => SET_ASIDE_LISTS.has(key!)))
+        alsoWrite("quarantine");
+    if (written.has("requirements")) alsoWrite("hidden");
 
+    const rewriteHistory = historyNeedsRewrite(before);
     const beforeEvents = new Map(before.history.map((e) => [e.id, e]));
     const afterIds = new Set<Id>();
     for (const event of after.history) {
         afterIds.add(event.id);
         const previous = beforeEvents.get(event.id);
-        if (!previous || !sameJson(previous, event))
+        if (rewriteHistory || !previous || !sameJson(previous, event))
             ops.push({
                 kind: "set",
                 path: ["history", event.id],
@@ -136,8 +155,12 @@ export function orderTrackedItems<T extends { id: Id; name: string }>(
 
 export interface DecodedCollection {
     items: TrackedItemData[];
-    /** Unrecoverable items, for the GM's "broken item" rows. */
-    broken: { key: string; result: ParseResult<TrackedItemData> }[];
+    /** Unrecoverable items, for the GM's "broken item" rows. `index`: the entry's position in the input. */
+    broken: {
+        key: string;
+        index: number;
+        result: ParseResult<TrackedItemData>;
+    }[];
     categories: CategoryData[];
     issues: { itemId: string | null; issue: Issue }[];
 }
@@ -168,6 +191,12 @@ export function decodeActorCollection(
     };
 }
 
+/**
+ * Decode stored items, keyed by storage key (authoritative for the id).
+ * Entries that can't be read, and later entries repeating an id that was
+ * already read, are reported as broken. `sources` maps each item to the index
+ * of the entry it was read from, so writes go back to that same entry.
+ */
 export function decodeTrackedItems(
     entries: [string, unknown][],
     randomId: () => string,
@@ -176,16 +205,29 @@ export function decodeTrackedItems(
     const items: TrackedItemData[] = [];
     const broken: DecodedCollection["broken"] = [];
     const issues: DecodedCollection["issues"] = [];
-    const seen = new Set<Id>();
-    for (const [key, raw] of entries) {
-        const result = parseTrackedItem(raw, { randomId, t });
-        const itemId = result.value?.id ?? key;
-        for (const issue of result.issues) issues.push({ itemId, issue });
-        if (!result.value) {
-            broken.push({ key, result });
-            continue;
+    const sources = new Map<Id, number>();
+    entries.forEach(([key, raw], index) => {
+        if (sources.has(key)) {
+            const message = localized("downtime-dnd5e.Data.DuplicateId", {
+                id: key,
+            });
+            broken.push({
+                key,
+                index,
+                result: {
+                    value: null,
+                    issues: [{ severity: "fatal", path: "id", message }],
+                    raw,
+                },
+            });
+            return;
         }
-        // The storage key is authoritative for the id.
+        const result = parseTrackedItem(raw, { randomId, t });
+        for (const issue of result.issues) issues.push({ itemId: key, issue });
+        if (!result.value) {
+            broken.push({ key, index, result });
+            return;
+        }
         if (result.value.id !== key) {
             issues.push({
                 itemId: key,
@@ -199,11 +241,10 @@ export function decodeTrackedItems(
             });
             result.value.id = key;
         }
-        if (seen.has(key)) continue;
-        seen.add(key);
+        sources.set(key, index);
         items.push(result.value);
-    }
-    return { items, broken, issues };
+    });
+    return { items, broken, issues, sources };
 }
 
 export function decodeCategories(

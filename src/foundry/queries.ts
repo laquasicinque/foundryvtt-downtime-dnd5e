@@ -5,13 +5,23 @@
 
 import { asUser, type User, userDocument } from "./users";
 
-export type QueryHandler = (data: unknown, sender: User) => Promise<unknown>;
+/** `timeoutMs`: how long the sender waits for the reply, if it set a limit. */
+export type QueryHandler = (
+    data: unknown,
+    sender: User,
+    timeoutMs: number | null,
+) => Promise<unknown>;
 
 export function registerQuery(name: string, handler: QueryHandler): void {
     CONFIG.queries[name] = (
         data: unknown,
-        { user }: { user: Foundry.latest.User },
-    ) => handler(data, asUser(user));
+        { user, timeout }: { user: Foundry.latest.User; timeout?: number },
+    ) =>
+        handler(
+            data,
+            asUser(user),
+            typeof timeout === "number" ? timeout : null,
+        );
 }
 
 export function sendQuery<T>(

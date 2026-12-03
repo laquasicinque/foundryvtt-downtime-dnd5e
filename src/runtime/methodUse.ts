@@ -60,14 +60,27 @@ async function postCard(result: MethodUseResult) {
     }
 }
 
+/** A roll, and the dnd5e message config captured for it (see `captureRollMessage`). */
+type CapturedRoll = { roll: ClientRoll; message: RollMessageConfig | null };
+
 async function rollCheck(
+    actor: Actor,
     roll: () => Promise<RollLike[] | null | undefined>,
     rolled: RollSummary["rolled"],
     activityDc: number | null = null,
-): Promise<ClientRoll | null> {
-    const [first] = (await roll()) ?? [];
+): Promise<CapturedRoll | null> {
+    const { value, message } = await captureRollMessage(actor, roll);
+    const [first] = value ?? [];
     return first
-        ? toClientRoll(first, rolled, activityDc, defaultMessageMode())
+        ? {
+              roll: toClientRoll(
+                  first,
+                  rolled,
+                  activityDc,
+                  defaultMessageMode(),
+              ),
+              message,
+          }
         : null;
 }
 
@@ -77,7 +90,7 @@ function rollAbility(actor: Actor, ability: string, dc: number | null) {
             "INVALID",
             localize("downtime-dnd5e.Use.UnknownAbility", { ability }),
         );
-    return rollCheck(() => rollAbilityCheck(actor, ability, dc), {
+    return rollCheck(actor, () => rollAbilityCheck(actor, ability, dc), {
         kind: "ABILITY",
         key: ability,
         label: abilityLabel(ability),
@@ -90,7 +103,7 @@ function rollSkill(actor: Actor, skill: string, dc: number | null) {
             "INVALID",
             localize("downtime-dnd5e.Use.UnknownSkill", { skill }),
         );
-    return rollCheck(() => rollSkillCheck(actor, skill, dc), {
+    return rollCheck(actor, () => rollSkillCheck(actor, skill, dc), {
         kind: "SKILL",
         key: skill,
         label: skillLabel(skill),
@@ -111,7 +124,7 @@ function rollFallback(actor: Actor, fallback: ToolFallback, dc: number | null) {
 async function rollTool(
     actor: Actor,
     method: ToolMethod,
-): Promise<ClientRoll | null> {
+): Promise<CapturedRoll | null> {
     const tools = toolItems(actor, method.tool);
     if (tools.length === 0) {
         if (method.fallback)
@@ -140,7 +153,7 @@ async function rollTool(
         })),
     );
     if (options.length === 0) {
-        return rollCheck(() => rollToolItemCheck(tool, method.dc), {
+        return rollCheck(actor, () => rollToolItemCheck(tool, method.dc), {
             kind: "TOOL",
             key: method.tool,
             label: toolLabel(method.tool),
@@ -152,17 +165,38 @@ async function rollTool(
         options,
     );
     if (!option) return null;
-    const result = await option.roll();
-    if (!result) return null;
-    return toClientRoll(
-        result.roll,
-        {
-            ...result.rolled,
-            toolItemName: result.rolled.toolItemName ?? tool.name ?? undefined,
-        },
-        result.dc,
-        defaultMessageMode(),
+    const { value: result, message } = await captureRollMessage(actor, () =>
+        option.roll(),
     );
+    if (!result) return null;
+    return {
+        roll: toClientRoll(
+            result.roll,
+            {
+                ...result.rolled,
+                toolItemName:
+                    result.rolled.toolItemName ?? tool.name ?? undefined,
+            },
+            result.dc,
+            defaultMessageMode(),
+        ),
+        message,
+    };
+}
+
+/** Roll an ABILITY, SKILL or TOOL method; only the roll's own message is captured, not the pickers'. */
+function rollMethod(
+    actor: Actor,
+    method: AnyMethod,
+): Promise<CapturedRoll | null> {
+    switch (method.kind) {
+        case "ABILITY":
+            return rollAbility(actor, method.ability, method.dc);
+        case "SKILL":
+            return rollSkill(actor, method.skill, method.dc);
+        default:
+            return rollTool(actor, method as ToolMethod);
+    }
 }
 
 /**
@@ -286,18 +320,9 @@ export async function useMethodInteractive(
         let macroResult: MacroMethodResult | undefined;
 
         if (needsActor) {
-            const captured = await captureRollMessage(() => {
-                switch (method.kind) {
-                    case "ABILITY":
-                        return rollAbility(actor!, method.ability, method.dc);
-                    case "SKILL":
-                        return rollSkill(actor!, method.skill, method.dc);
-                    default:
-                        return rollTool(actor!, method as ToolMethod);
-                }
-            });
-            roll = captured.value;
-            if (!roll) return null;
+            const captured = await rollMethod(actor!, method);
+            if (!captured) return null;
+            roll = captured.roll;
             rollMessage = captured.message;
             // The roll dialog's mode, and no message of its own (the card carries it).
             if (rollMessage?.rollMode) roll.rollMode = rollMessage.rollMode;

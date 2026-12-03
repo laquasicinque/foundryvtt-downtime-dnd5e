@@ -1,4 +1,5 @@
 import { CONSTANTS } from "../../constants";
+import { showApplication } from "../../foundry/applications";
 import type { CategoryData, StoreRef } from "../../types/data";
 import type { DeepPartial } from "../../types/utility";
 import {
@@ -32,15 +33,21 @@ export class CategoriesEditorApp extends SvelteApplication<CategoriesContext> {
     }
 }
 
+/** The store's categories editor; brings it to the front if it's already open (keeping unsaved edits). */
 export function openCategoriesEditor(
     store: StoreRef,
     categories: CategoryData[],
 ) {
     const key =
         store.kind === "WORLD" ? "world" : store.actorUuid.replaceAll(".", "-");
-    void new CategoriesEditorApp({
-        id: `${CONSTANTS.MODULE_ID}-categories-${key}`,
-        store,
-        categories,
-    } as never).render({ force: true });
+    const id = `${CONSTANTS.MODULE_ID}-categories-${key}`;
+    showApplication(
+        id,
+        () =>
+            new CategoriesEditorApp({
+                id,
+                store,
+                categories,
+            } as never),
+    );
 }

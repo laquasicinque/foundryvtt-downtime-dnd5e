@@ -40,6 +40,7 @@ import {
     deleteInUpdate,
     inLockedCompendium,
     modifiedTime,
+    replaceInUpdate,
     updateDocument,
     updateEmbedded,
 } from "../foundry/documents";
@@ -65,6 +66,7 @@ import {
     storeFlagKey,
 } from "./migration";
 import { getOrInsertComputed } from "../lib/collections";
+import { isRecord } from "../lib/values";
 
 const MODULE_ID = CONSTANTS.MODULE_ID;
 const PAGE_ITEM_PATH = `flags.${MODULE_ID}.${CONSTANTS.FLAGS.item}` as const;
@@ -79,7 +81,12 @@ function applyOps(
     for (const op of ops) {
         const key =
             op.path.length > 0 ? `${prefix}.${op.path.join(".")}` : prefix;
-        if (op.kind === "set") update[key] = op.value;
+        // Ops carry whole values: an object replaces what's stored rather than
+        // merging into it, which would keep keys it no longer has (or the
+        // parts of an unreadable record stored under the same id).
+        if (op.kind === "set" && isRecord(op.value))
+            replaceInUpdate(update, key, op.value);
+        else if (op.kind === "set") update[key] = op.value;
         else deleteInUpdate(update, key);
     }
 }
@@ -160,6 +167,30 @@ function readActorStore(actor: Actor | null): StoreSnapshot | null {
     });
 }
 
+/**
+ * A new item whose id holds an unreadable stored record (one the snapshot
+ * couldn't load): the record is kept in the item's set-aside parts, since
+ * the item replaces it.
+ */
+function keepingUnreadable(
+    item: TrackedItemData,
+    storedItems: unknown,
+): TrackedItemData {
+    if (!isRecord(storedItems) || !Object.hasOwn(storedItems, item.id))
+        return item;
+    return {
+        ...item,
+        quarantine: [
+            ...item.quarantine,
+            {
+                path: "",
+                reason: localized("downtime-dnd5e.Data.KeptUnreadable"),
+                raw: storedItems[item.id],
+            },
+        ],
+    };
+}
+
 async function commitActorStore(
     actor: Actor,
     commit: StoreCommit,
@@ -188,11 +219,21 @@ async function commitActorStore(
     }
 
     const update: Record<string, unknown> = {};
+    const stored = ownModuleFlags(actor)?.[storeFlagKey(actor)];
+    const storedItems = isRecord(stored) ? stored.items : undefined;
     for (const { before, after } of commit.items) {
         const id = (after ?? before)!.id;
         const prefix = `${ACTOR_STORE_PATH}.items.${id}`;
         if (!after) deleteInUpdate(update, prefix);
-        else applyOps(update, prefix, diffTrackedItem(before, after));
+        else
+            applyOps(
+                update,
+                prefix,
+                diffTrackedItem(
+                    before,
+                    before ? after : keepingUnreadable(after, storedItems),
+                ),
+            );
     }
     if (commit.order) update[`${ACTOR_STORE_PATH}.order`] = commit.order;
     if (commit.categories)
@@ -226,9 +267,37 @@ function pageTrackedItemData(page: JournalEntryPage): unknown {
     return getProperty(page, PAGE_ITEM_PATH);
 }
 
+/** The tracked item id a page holds: its stored id, or the page's id if it has none. */
+function pageItemId(page: JournalEntryPage, data: unknown): string {
+    const id = (data as { id?: unknown }).id;
+    return typeof id === "string" ? id : page.id;
+}
+
+/**
+ * The world journal's item pages in page order, each with the item id it
+ * holds. Reads, writes and the repair tool all resolve items through this
+ * (with `decodeTrackedItems`), so they agree on which page holds an item
+ * when several claim the same id: the first readable one.
+ */
+export function worldPageEntries(
+    journal: JournalEntry,
+): { key: string; page: JournalEntryPage; raw: unknown }[] {
+    return journalPages(journal)
+        .sort((a, b) => a.sort - b.sort)
+        .flatMap((page) => {
+            const raw = pageTrackedItemData(page);
+            return raw ? [{ key: pageItemId(page, raw), page, raw }] : [];
+        });
+}
+
+/** Foundry refuses a page without a name. */
+function pageName(item: TrackedItemData): string {
+    return item.name.trim() || localize("downtime-dnd5e.Data.Unnamed");
+}
+
 function pageFor(item: TrackedItemData, sort: number) {
     return {
-        name: item.name,
+        name: pageName(item),
         type: "text",
         text: { content: "" },
         sort,
@@ -261,44 +330,58 @@ export async function createWorldJournal(
     return journal;
 }
 
-function readWorldStore(): StoreSnapshot | null {
-    const journal = getWorldJournal();
-    if (!journal) return null;
-    const pages = journalPages(journal).sort((a, b) => a.sort - b.sort);
+/** The last world read, and the page each of its items was read from. */
+let worldRead: {
+    stamp: string;
+    snapshot: StoreSnapshot;
+    pageByItem: Map<string, JournalEntryPage>;
+} | null = null;
+
+function readWorld(journal: JournalEntry) {
+    const pages = journalPages(journal);
     const stamp = [
+        journal.id,
         String(modifiedTime(journal)),
-        ...pages.map((p) => `${p.id}@${modifiedTime(p)}`),
+        ...pages.map((p) => `${p.id}@${modifiedTime(p)}@${p.sort}`),
     ].join("|");
-    return cached("world", stamp, () => {
-        const entries: [string, unknown][] = pages.flatMap((page) => {
-            const data = pageTrackedItemData(page);
-            if (!data) return [];
-            const id =
-                typeof (data as { id?: unknown }).id === "string"
-                    ? (data as { id: string }).id
-                    : page.id;
-            return [[id, data]];
-        });
-        const decoded = decodeTrackedItems(entries, randomId, localize);
-        const store = getProperty(journal, JOURNAL_STORE_PATH) as
-            | { categories?: unknown }
-            | undefined;
-        return {
+    if (worldRead?.stamp === stamp) return worldRead;
+    const entries = worldPageEntries(journal);
+    const decoded = decodeTrackedItems(
+        entries.map((e) => [e.key, e.raw]),
+        randomId,
+        localize,
+    );
+    const store = getProperty(journal, JOURNAL_STORE_PATH) as
+        | { categories?: unknown }
+        | undefined;
+    worldRead = {
+        stamp,
+        snapshot: {
             items: decoded.items,
             categories: decodeCategories(store?.categories, randomId, localize),
             order: decoded.items.map((i) => i.id),
-        };
-    });
+        },
+        pageByItem: new Map(
+            Array.from(decoded.sources, ([id, index]) => [
+                id,
+                entries[index]!.page,
+            ]),
+        ),
+    };
+    return worldRead;
+}
+
+function readWorldStore(): StoreSnapshot | null {
+    const journal = getWorldJournal();
+    return journal ? readWorld(journal).snapshot : null;
 }
 
 async function commitWorldStore(commit: StoreCommit) {
     const journal = getWorldJournal() ?? (await createWorldJournal());
     const pages = journalPages(journal);
-    const pageByItem = new Map<string, JournalEntryPage>();
-    for (const page of pages) {
-        const data = pageTrackedItemData(page) as { id?: string } | undefined;
-        if (data?.id) pageByItem.set(data.id, page);
-    }
+    // Only the pages items were read from: an unreadable page, or a later one
+    // repeating an id, is left alone (the repair tool shows it).
+    const { pageByItem } = readWorld(journal);
     const sortFor = (id: string, fallback: number) => {
         const index = commit.order?.indexOf(id) ?? -1;
         return index >= 0 ? (index + 1) * 100 : fallback;
@@ -328,9 +411,15 @@ async function commitWorldStore(commit: StoreCommit) {
             continue;
         }
         const update = updateFor(page);
-        applyOps(update, PAGE_ITEM_PATH, diffTrackedItem(before, after));
-        if (before?.name !== after.name) update.name = after.name;
-        if (before?.hidden !== after.hidden) {
+        const ops = diffTrackedItem(before, after);
+        applyOps(update, PAGE_ITEM_PATH, ops);
+        if (before?.name !== after.name) update.name = pageName(after);
+        // `hidden` can be written unchanged (forced on when read), so the
+        // page's permission follows any write of it.
+        const writesHidden = ops.some(
+            (op) => op.kind === "set" && op.path[0] === "hidden",
+        );
+        if (before?.hidden !== after.hidden || writesHidden) {
             update.ownership = ownership(after.hidden ? "NONE" : "INHERIT");
         }
     }
@@ -410,8 +499,7 @@ export const foundryStores: StoreBackend = {
             };
             await commitActorStore(actor, commit, snapshot);
         }
-        cache.delete(
-            store.kind === "WORLD" ? "world" : `actor:${store.actorUuid}`,
-        );
+        if (store.kind === "WORLD") worldRead = null;
+        else cache.delete(`actor:${store.actorUuid}`);
     },
 };

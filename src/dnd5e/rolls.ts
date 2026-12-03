@@ -42,21 +42,31 @@ export function replaceFormulaData(
     });
 }
 
+/** Whether a dnd5e roll's `subject` is `actor`, or an activity or item of it. */
+function isRollOf(subject: unknown, actor: Actor): boolean {
+    if (!subject || typeof subject !== "object") return false;
+    const doc = actorDocument(actor);
+    return subject === doc || (subject as { actor?: unknown }).actor === doc;
+}
+
 /**
- * Run `fn` with dnd5e's roll messages suppressed: the first roll's message
- * config is captured (with `create: false`, dnd5e prepares the message data
- * instead of posting it) so the downtime card can carry the roll instead.
- * Works for any roll that goes through dnd5e's BasicRoll.build, including
- * activity adapters from other modules.
+ * Run `fn`, a roll by `actor`, with its dnd5e roll message suppressed: the
+ * message config of the first roll whose subject is the actor (or an activity
+ * or item of it) is captured (with `create: false`, dnd5e prepares the message
+ * data instead of posting it) so the downtime card can carry the roll instead.
+ * Other rolls made meanwhile post as usual. Works for any roll that goes
+ * through dnd5e's BasicRoll.build with that subject, including activity
+ * adapters from other modules. Wrap only the roll itself, not pickers before it.
  */
 export async function captureRollMessage<T>(
+    actor: Actor,
     fn: () => Promise<T>,
 ): Promise<{ value: T; message: RollMessageConfig | null }> {
     let captured: RollMessageConfig | null = null;
     const id = onHook(
         "dnd5e.postRollConfiguration",
-        (_rolls, _config, _dialog, message) => {
-            if (captured) return;
+        (_rolls, config, _dialog, message) => {
+            if (captured || !isRollOf(config.subject, actor)) return;
             captured = message;
             message.create = false;
         },

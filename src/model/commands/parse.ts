@@ -158,11 +158,41 @@ function transferChoices(raw: unknown): TransferChoices {
             "CREATE",
             "UNCATEGORISED",
         ] as const),
+        ...(raw.categoryId !== undefined && {
+            categoryId: optStr(raw, "categoryId"),
+        }),
     };
+}
+
+const COMMAND_ID = /^[A-Za-z0-9]{10,64}$/;
+
+function commandId(raw: Raw): string | null {
+    const id = optStr(raw, "commandId");
+    if (id !== null && !COMMAND_ID.test(id))
+        invalid("commandId must be 10 to 64 letters and digits");
+    return id;
+}
+
+/** Item changes without the fields an update never sets (identity, history, set-aside records). */
+function itemChanges(raw: Raw): Raw {
+    const {
+        id: _id,
+        schemaVersion: _schemaVersion,
+        history: _history,
+        quarantine: _quarantine,
+        ...changes
+    } = raw;
+    return changes;
 }
 
 export function parseCommand(raw: unknown): Command {
     if (!isRecord(raw)) invalid("Command must be an object");
+    const id = commandId(raw);
+    const command = parseBody(raw);
+    return id === null ? command : { ...command, commandId: id };
+}
+
+function parseBody(raw: Raw): Command {
     const base = { store: store(raw.store) };
     switch (raw.type) {
         case "USE_METHOD":
@@ -202,7 +232,15 @@ export function parseCommand(raw: unknown): Command {
                 note: optStr(raw, "note"),
             };
         }
-        case "REVERT_LATEST":
+        case "REVERT_LATEST": {
+            const expectedEventId = optStr(raw, "expectedEventId");
+            return {
+                type: raw.type,
+                ...base,
+                itemId: str(raw, "itemId"),
+                ...(expectedEventId !== null && { expectedEventId }),
+            };
+        }
         case "DELETE_ITEM":
             return { type: raw.type, ...base, itemId: str(raw, "itemId") };
         case "RESOLVE_APPROVAL":
@@ -253,7 +291,7 @@ export function parseCommand(raw: unknown): Command {
                 type: raw.type,
                 ...base,
                 itemId: str(raw, "itemId"),
-                changes: raw.changes,
+                changes: itemChanges(raw.changes),
             };
         case "REORDER_ITEMS":
             return { type: raw.type, ...base, order: strArray(raw, "order") };

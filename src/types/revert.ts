@@ -1,4 +1,3 @@
-/** Revert planning: what undoing the latest change involves, and what can block it. */
 import type {
     Id,
     ItemLocation,
