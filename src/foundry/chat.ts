@@ -39,6 +39,23 @@ export function createChatMessage(
     return ChatMessage.create(data);
 }
 
+/**
+ * Post a message with the id `id`, unless it's already there (e.g. the same
+ * command was applied twice).
+ */
+export async function createChatMessageOnce(
+    data: ChatMessageInput | Record<string, unknown>,
+    id: string,
+): Promise<void> {
+    if (game.messages.get(id)) return;
+    try {
+        await ChatMessage.create({ ...data, _id: id }, { keepId: true });
+    } catch (error) {
+        // Posted meanwhile by another client applying the same command.
+        if (!game.messages.get(id)) throw error;
+    }
+}
+
 export function chatMessageById(id: string): ChatMessage | null {
     const message = game.messages.get(id);
     return message ? asChatMessage(message) : null;

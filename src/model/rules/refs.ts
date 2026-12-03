@@ -4,6 +4,7 @@ import type {
     Requirement,
     TrackedItemData,
 } from "../../types/data";
+import { isOneOf } from "../../lib/guards";
 
 /**
  * The stores visible when resolving a reference, in resolution order:
@@ -50,10 +51,7 @@ export function referencedIds(item: TrackedItemData): Set<Id> {
         ...item.methods.flatMap((method) => method.requirements),
     ];
     for (const requirement of requirements) {
-        if (
-            requirement.test.kind === "PROGRESS" ||
-            requirement.test.kind === "MILESTONE"
-        ) {
+        if (isOneOf(requirement.test, "kind", ["PROGRESS", "MILESTONE"])) {
             add(requirement.test.ref);
         }
     }
@@ -76,8 +74,7 @@ export function remapRefs(
             : ref;
 
     const remapRequirement = (requirement: Requirement): Requirement =>
-        requirement.test.kind === "PROGRESS" ||
-        requirement.test.kind === "MILESTONE"
+        isOneOf(requirement.test, "kind", ["PROGRESS", "MILESTONE"])
             ? {
                   ...requirement,
                   test: {

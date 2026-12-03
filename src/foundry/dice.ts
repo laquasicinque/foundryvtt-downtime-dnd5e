@@ -1,11 +1,16 @@
 /** Dice: formulas and stored rolls. */
 
-/** Evaluate a formula against roll data; NaN if it has no total. */
+/**
+ * Evaluate a formula against roll data; NaN if it has no total. Never asks
+ * for manual dice entry: this runs on the GM for other users' rolls.
+ */
 export async function evaluateFormula(
     formula: string,
     data: Record<string, unknown>,
 ): Promise<number> {
-    const roll = await new foundry.dice.Roll(formula, data).evaluate();
+    const roll = await new foundry.dice.Roll(formula, data).evaluate({
+        allowInteractive: false,
+    });
     return roll.total ?? Number.NaN;
 }
 

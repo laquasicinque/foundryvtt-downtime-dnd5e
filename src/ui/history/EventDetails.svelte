@@ -90,7 +90,8 @@
         </div>
     {/if}
 {:else if event instanceof MilestoneEvent}
-    {@const milestone = event.milestone}
+    <!-- A removed milestone shows as it was when it fired. -->
+    {@const milestone = event.milestone ?? event.data.milestone ?? null}
     <span class="what">
         <i class="fas fa-flag-checkered"></i>
         <strong

@@ -75,9 +75,12 @@ declare namespace Dnd5e.v6 {
         readonly d20: { readonly total: number | undefined } | undefined;
     }
 
+    /** An ability, or "spellcasting" (the actor's spellcasting ability), as checks accept it. */
+    type CheckAbility = AbilityKey | "spellcasting";
+
     /** The parts of dnd5e's roll process configuration this module passes. */
     interface CheckConfig {
-        ability?: AbilityKey;
+        ability?: CheckAbility;
         /** The DC. */
         target?: number;
         /** Extra parts, e.g. an activity's bonus. */
@@ -90,16 +93,24 @@ declare namespace Dnd5e.v6 {
     // ── Documents ────────────────────────────────────────────────────────────
 
     interface ActorSystem {
-        readonly abilities?: Record<string, { value?: number; mod?: number }>;
-        readonly skills?: Record<string, { value?: number; total?: number }>;
-        readonly tools?: Record<string, { value?: number }>;
+        readonly abilities?: Record<
+            AbilityKey | (string & {}),
+            { value?: number; mod?: number }
+        >;
+        readonly skills?: Record<
+            SkillKey | (string & {}),
+            { value?: number; total?: number }
+        >;
+        readonly tools?: Record<ToolKey | (string & {}), { value?: number }>;
     }
 
     interface Actor extends Foundry.v14.Actor {
         readonly type: "character" | "npc" | "vehicle" | "group" | "encounter";
         readonly system: ActorSystem;
         readonly items: Foundry.v14.Collection<Item>;
-        rollAbilityCheck(config: CheckConfig & { ability: AbilityKey }): Rolls;
+        rollAbilityCheck(
+            config: CheckConfig & { ability: CheckAbility },
+        ): Rolls;
         rollSkill(config: CheckConfig & { skill: SkillKey }): Rolls;
         rollToolCheck(
             config: CheckConfig & {
@@ -146,9 +157,10 @@ declare namespace Dnd5e.v6 {
         readonly name: string;
         readonly item: Item;
         getRollData(): Record<string, unknown>;
-        getAbility?(associated: string): AbilityKey | null | undefined;
+        getAbility?(associated: string): CheckAbility | null | undefined;
         readonly check?: {
-            readonly ability?: AbilityKey;
+            /** "" when unset. */
+            readonly ability?: CheckAbility | "";
             /** Skill and tool keys. */
             readonly associated?: Iterable<string>;
             readonly bonus?: string;
@@ -195,7 +207,10 @@ declare namespace Dnd5e.v6 {
                 { label: string; ability: AbilityKey }
             >;
             /** Includes tools added by modules. */
-            readonly tools: Record<string, { ability: AbilityKey; id: string }>;
+            readonly tools: Record<
+                ToolKey | (string & {}),
+                { ability: AbilityKey; id: string }
+            >;
         };
         readonly Dice: {
             readonly BasicRoll: {

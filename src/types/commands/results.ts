@@ -24,6 +24,10 @@ export interface CommandSuccess {
     transferred?: Record<Id, Id>;
     /** IMPORT_ITEMS: how many items were added. */
     imported?: number;
+    /** Follow-up effects that failed after the changes were saved (milestone macros, announcements, undo steps). */
+    warnings?: (LocalizedText | string)[];
+    /** The command had already been applied (same `commandId`); nothing was done again. */
+    duplicate?: boolean;
 }
 
 export interface CommandFailure {

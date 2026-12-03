@@ -10,6 +10,7 @@ import type {
     UsageTier,
 } from "../../types/data";
 import type { Translate } from "../../types/i18n";
+import { isOneOf } from "../../lib/guards";
 
 function scopeKey(rule: UsageRule, contributor: Contributor): string {
     switch (rule.per) {
@@ -108,7 +109,7 @@ export function usageSummary(
     t: Translate,
 ): UsageSummary {
     const { tier } = tierFor(rule, count);
-    if (tier.kind === "DISABLE" || tier.kind === "HIDE")
+    if (isOneOf(tier, "kind", ["DISABLE", "HIDE"]))
         return {
             blocked: true,
             text:
@@ -120,7 +121,7 @@ export function usageSummary(
         .filter(
             (other) =>
                 other.from > count &&
-                (other.kind === "DISABLE" || other.kind === "HIDE"),
+                isOneOf(other, "kind", ["DISABLE", "HIDE"]),
         )
         .sort((a, b) => a.from - b.from)[0];
     if (limit) {

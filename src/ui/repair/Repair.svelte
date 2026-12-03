@@ -53,12 +53,28 @@
         if (ok) await run(() => restoreFromV1(d.store));
     }
 
-    async function deleteBroken(d: StoreDiagnosis, key: string) {
+    async function deleteBroken(
+        d: StoreDiagnosis,
+        b: StoreDiagnosis["broken"][number],
+    ) {
         const ok = await confirm(
             localize("downtime-dnd5e.Repair.DeleteBrokenTitle"),
             `<p>${localize("downtime-dnd5e.Repair.DeleteBrokenConfirm")}</p>`,
         );
-        if (ok) await run(() => deleteRawTrackedItem(d.store, key));
+        if (ok) await run(() => deleteRawTrackedItem(d.store, b.key, b.index));
+    }
+
+    async function discard(
+        d: StoreDiagnosis,
+        q: StoreDiagnosis["quarantined"][number],
+    ) {
+        const ok = await confirm(
+            localize("downtime-dnd5e.Repair.DiscardSetAsideTitle"),
+            `<p>${localize("downtime-dnd5e.Repair.DiscardSetAsideConfirm", {
+                item: `<strong>${escape(q.itemName)}</strong>`,
+            })}</p>`,
+        );
+        if (ok) await run(() => discardQuarantine(d.store, q.itemId));
     }
 </script>
 
@@ -108,7 +124,7 @@
                 {/if}
             </header>
 
-            {#each d.broken as b (b.key)}
+            {#each d.broken as b (b.index)}
                 <div class="row broken">
                     <span>
                         <i class="fas fa-circle-xmark"></i>
@@ -124,7 +140,7 @@
                     <button
                         type="button"
                         disabled={busy}
-                        onclick={() => deleteBroken(d, b.key)}
+                        onclick={() => deleteBroken(d, b)}
                         ><i class="fas fa-trash"></i>
                         {localize("COMMON.Delete")}</button
                     >
@@ -159,8 +175,7 @@
                         title={localize(
                             "downtime-dnd5e.Repair.RemoveTheSetAside",
                         )}
-                        onclick={() =>
-                            run(() => discardQuarantine(d.store, q.itemId))}
+                        onclick={() => discard(d, q)}
                         ><i class="fas fa-eraser"></i>
                         {localize("downtime-dnd5e.Repair.Discard")}</button
                     >

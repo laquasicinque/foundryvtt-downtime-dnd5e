@@ -352,4 +352,55 @@ describe("approvalCandidates", () => {
             ["Actor.bob", true],
         ]);
     });
+
+    it("offers every firing of one change the contributors up to its cause", () => {
+        const recipient = {
+            type: "CONTRIBUTORS" as const,
+            filter: {
+                window: "SINCE_LAST_FIRE" as const,
+                minNet: null,
+                minAttempts: null,
+                methodIds: [],
+            },
+            selection: "GM_PICKS" as const,
+        };
+        const pending = [
+            {
+                actionId: "a-grant",
+                kind: "GRANT_ITEM" as const,
+                status: "PENDING_APPROVAL" as const,
+            },
+        ];
+        const data = item({
+            progress: { target: null, min: 0, max: null },
+            milestones: [
+                milestone({
+                    match: "EVERY",
+                    at: 8,
+                    maxTimes: null,
+                    actions: [
+                        {
+                            id: "a-grant",
+                            kind: "GRANT_ITEM",
+                            sourceUuid: "Item.x",
+                            quantity: 1,
+                            recipient,
+                        },
+                    ],
+                }),
+            ],
+            history: new HistoryBuilder({ target: null, min: 0, max: null })
+                .method("e1", 16, { contributor: alice })
+                .milestone("ms-1", "ms1", "e1", pending)
+                .milestone("ms-2", "ms1", "e1", pending)
+                .method("e2", 1, { contributor: bob }).events,
+        });
+        for (const id of ["ms-1", "ms-2"])
+            expect(
+                approvalCandidates(data, id, "a-grant")!.map((c) => [
+                    c.actorUuid,
+                    c.eligible,
+                ]),
+            ).toEqual([["Actor.alice", true]]);
+    });
 });

@@ -4,6 +4,7 @@
  */
 
 import { Iter } from "it-al";
+import { CONSTANTS } from "../constants";
 
 interface Updatable {
     update(data: Record<string, unknown>): Promise<unknown>;
@@ -21,7 +22,17 @@ interface WithEmbedded {
     createEmbeddedDocuments(
         type: string,
         data: object[],
+        operation?: { keepId?: boolean },
     ): Promise<{ uuid?: string | null }[]>;
+    getEmbeddedDocument(
+        type: string,
+        id: string,
+    ):
+        | {
+              uuid?: string | null;
+              flags?: Record<string, Record<string, unknown> | undefined>;
+          }
+        | undefined;
     updateEmbeddedDocuments(type: string, updates: object[]): Promise<unknown>;
     deleteEmbeddedDocuments(type: string, ids: string[]): Promise<unknown>;
 }
@@ -48,6 +59,18 @@ export function deleteInUpdate(
     update[path] = new foundry.data.operators.ForcedDeletion();
 }
 
+/**
+ * Replace `path` in an update outright: an update otherwise merges objects,
+ * keeping keys the new value no longer has.
+ */
+export function replaceInUpdate(
+    update: Record<string, unknown>,
+    path: string,
+    value: unknown,
+): void {
+    update[path] = foundry.data.operators.ForcedReplacement.create(value);
+}
+
 /** Delete one (dotted) key of a document. */
 export async function deleteAt(document: unknown, path: string): Promise<void> {
     const update: Record<string, unknown> = {};
@@ -66,6 +89,56 @@ export async function createEmbedded(
         data,
     );
     return created.flatMap((doc) => (doc.uuid ? [doc.uuid] : []));
+}
+
+/** Flag marking a document made by `createEmbeddedOnce`, with its id. */
+const ONCE_FLAG = "createdOnce";
+
+/**
+ * Create one embedded document with the id `id`, unless this already did
+ * (e.g. the same command was applied twice): the document is marked with
+ * `id` in the module's flags, and only a marked one is reused. Resolves to
+ * its uuid, or null if `id` belongs to another document.
+ */
+export async function createEmbeddedOnce(
+    parent: unknown,
+    type: string,
+    data: object,
+    id: string,
+): Promise<string[] | null> {
+    const embedded = parent as WithEmbedded;
+    /** The document with `id`: ours (its uuid), someone else's (null), or none. */
+    const existing = () => {
+        const doc = embedded.getEmbeddedDocument(type, id);
+        if (!doc) return undefined;
+        const ours = doc.flags?.[CONSTANTS.MODULE_ID]?.[ONCE_FLAG] === id;
+        return ours && doc.uuid ? [doc.uuid] : null;
+    };
+    const found = existing();
+    if (found !== undefined) return found;
+    const flags = (data as { flags?: Record<string, object> }).flags ?? {};
+    const marked = {
+        ...data,
+        _id: id,
+        flags: {
+            ...flags,
+            [CONSTANTS.MODULE_ID]: {
+                ...flags[CONSTANTS.MODULE_ID],
+                [ONCE_FLAG]: id,
+            },
+        },
+    };
+    try {
+        const created = await embedded.createEmbeddedDocuments(type, [marked], {
+            keepId: true,
+        });
+        return created.flatMap((doc) => (doc.uuid ? [doc.uuid] : []));
+    } catch (error) {
+        // Created meanwhile by another client applying the same command.
+        const raced = existing();
+        if (raced) return raced;
+        throw error;
+    }
 }
 
 export async function updateEmbedded(

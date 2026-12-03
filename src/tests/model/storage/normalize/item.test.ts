@@ -3,6 +3,7 @@ import { t, text } from "../../../helpers/i18n";
 import { deriveState } from "../../../../model/rules/derive";
 import { counterIds } from "../../../helpers/fixtures";
 import {
+    historyNeedsRewrite,
     parseCategory,
     parseTrackedItem,
 } from "../../../../model/storage/normalize/item";
@@ -296,6 +297,21 @@ describe("parseTrackedItem: quarantine", () => {
         ]);
     });
 
+    it("doesn't repeat a stored record that's set aside again on read", () => {
+        const broken = { id: "m2", kind: "SKILL", name: "Broken" };
+        const first = parse(
+            validItem({ methods: [validMethod, broken] }),
+        ).value!;
+        // Saved with the set-aside record, but the broken method still there.
+        const again = parse(
+            validItem({
+                methods: [validMethod, broken],
+                quarantine: first.quarantine,
+            }),
+        ).value!;
+        expect(again.quarantine).toEqual(first.quarantine);
+    });
+
     it("drops an unreadable roll summary instead of quarantining the event", () => {
         const result = parse(
             validItem({
@@ -309,6 +325,76 @@ describe("parseTrackedItem: quarantine", () => {
             roll: null,
         });
         expect(result.value!.quarantine).toEqual([]);
+    });
+});
+
+describe("parseTrackedItem: milestone event snapshots", () => {
+    const milestoneEvent = (extra: Record<string, unknown> = {}) => ({
+        ...methodEvent("ms-e1", 1, 0),
+        kind: "MILESTONE",
+        milestoneId: "ms1",
+        causeEventId: "e1",
+        actions: [
+            {
+                actionId: "a1",
+                kind: "MACRO",
+                status: "APPLIED",
+                message: null,
+                createdUuids: [],
+                createdItems: [],
+                adjustedEvent: null,
+                recipientUuids: [],
+                undoMacroUuid: "Macro.undo",
+            },
+        ],
+        ...extra,
+    });
+    const parseEvent = (extra: Record<string, unknown> = {}) =>
+        parse(
+            validItem({
+                history: [methodEvent("e1", 0, 10), milestoneEvent(extra)],
+            }),
+        );
+
+    it("keeps the milestone and undo macro as they were when it fired", () => {
+        const snapshot = { label: "Done", at: 10, revertWithCause: true };
+        const result = parseEvent({ milestone: snapshot });
+        expect(result.issues).toEqual([]);
+        expect(result.value!.history[1]).toMatchObject({
+            milestone: snapshot,
+            actions: [{ undoMacroUuid: "Macro.undo" }],
+        });
+    });
+
+    it("reads older events without them", () => {
+        const result = parse(
+            validItem({
+                history: [
+                    methodEvent("e1", 0, 10),
+                    {
+                        ...milestoneEvent(),
+                        actions: [
+                            {
+                                ...milestoneEvent().actions[0]!,
+                                undoMacroUuid: undefined,
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+        expect(result.issues).toEqual([]);
+        expect(result.value!.history[1]).not.toHaveProperty("milestone");
+        expect(
+            (result.value!.history[1] as { actions: object[] }).actions[0],
+        ).not.toHaveProperty("undoMacroUuid");
+    });
+
+    it("drops an unreadable snapshot without setting the event aside", () => {
+        const result = parseEvent({ milestone: { label: "Done" } });
+        expect(result.value!.history[1]).not.toHaveProperty("milestone");
+        expect(result.value!.quarantine).toEqual([]);
+        expect(result.issues.map((i) => i.severity)).toEqual(["repaired"]);
     });
 });
 
@@ -355,6 +441,8 @@ describe("parseTrackedItem: history storage shape and ordering", () => {
         expect(
             result.issues.some((i) => text(i.message)?.includes("renumbered")),
         ).toBe(true);
+        expect(historyNeedsRewrite(result.value!)).toBe(true);
+        expect(historyNeedsRewrite(parse(validItem()).value!)).toBe(false);
     });
 
     it("accepts a V1-style plain string contributor", () => {

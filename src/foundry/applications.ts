@@ -1,4 +1,5 @@
 /** Application windows and the UI helpers Foundry provides. */
+import { Logger } from "./Logger";
 
 /** Base class of the module's windows (see `SvelteApplication`). */
 export const { ApplicationV2 } = foundry.applications.api;
@@ -8,7 +9,14 @@ interface IsRenderable {
     bringToFront(): unknown;
 }
 
-/** Bring the window with this id to the front, or create and render it. */
+/** Ids of windows `showApplication` is opening, until their first render finishes. */
+const opening = new Set<string>();
+
+/**
+ * Bring the window with this id to the front, or create and render it. Use
+ * this rather than rendering a new window with a fixed id: Foundry would put
+ * the new window in place of the open one, which is left mounted, never closed.
+ */
 export function showApplication(id: string, create: () => IsRenderable): void {
     const existing = foundry.applications.instances.get(id);
     if (existing) {
@@ -16,7 +24,27 @@ export function showApplication(id: string, create: () => IsRenderable): void {
         existing.bringToFront();
         return;
     }
-    void create().render({ force: true });
+    // Foundry registers a window only at the end of its first render.
+    if (opening.has(id)) return;
+    opening.add(id);
+    let app: IsRenderable;
+    try {
+        app = create();
+    } catch (error) {
+        opening.delete(id);
+        throw error;
+    }
+    void renderNew(id, app);
+}
+
+async function renderNew(id: string, app: IsRenderable): Promise<void> {
+    try {
+        await app.render({ force: true });
+    } catch (error) {
+        Logger.error(`Failed to open window "${id}"`, false, error);
+    } finally {
+        opening.delete(id);
+    }
 }
 
 export interface ContextMenuEntry {

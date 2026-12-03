@@ -371,7 +371,10 @@
                                                       )}
                                                 onclick={() =>
                                                     run(() =>
-                                                        revertLatest(item),
+                                                        revertLatest(
+                                                            item,
+                                                            event.id,
+                                                        ),
                                                     )}
                                                 ><i class="fas fa-rotate-left"
                                                 ></i>

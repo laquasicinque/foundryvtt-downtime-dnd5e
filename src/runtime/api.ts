@@ -27,6 +27,7 @@ import {
 } from "../foundry/users";
 import { localize, localizeText } from "../foundry/i18n";
 import { randomId } from "../foundry/utils";
+import { isRecord } from "../lib/values";
 import { runMigration } from "./migration";
 import { dispatch } from "./relay";
 import { readStore, readStoreSync } from "./stores";
@@ -284,13 +285,25 @@ export const v3Api = {
     /** `getCategories` without loading (see `getItemsSync`). */
     getCategoriesSync,
 
-    /** GM: create a tracked item from (partial) data. Resolves to the new item. */
+    /**
+     * GM: create a tracked item from (partial) data. Resolves to the new
+     * item. `data.id` is kept if it's free, else the item gets a new one.
+     */
     async createItem(
         store: StoreResolvable,
         data: unknown,
     ): Promise<TrackedItem | null> {
         const ref = await resolveStore(store);
-        const result = await send({ type: "CREATE_ITEM", store: ref, data });
+        // Sent with a taken id, the command would read as delivered twice (see CREATE_ITEM).
+        const taken =
+            isRecord(data) &&
+            typeof data.id === "string" &&
+            (await readStore(ref))?.items.some((i) => i.id === data.id);
+        const result = await send({
+            type: "CREATE_ITEM",
+            store: ref,
+            data: taken ? { ...data, id: undefined } : data,
+        });
         return result.ok && result.itemId
             ? getTrackedItem(ref, result.itemId)
             : null;

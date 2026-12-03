@@ -282,7 +282,7 @@
             onchange={(uuid) => patch({ undoMacroUuid: uuid || null })}
         />
     {/if}
-    {#each problems as problem (problem.message)}
+    {#each problems as problem, index (index)}
         <p class="problem" class:blocking={problem.blocking}>
             <i class="fas fa-triangle-exclamation"></i>
             {problem.message}

@@ -77,7 +77,7 @@ export async function pickMany<T>(
         },
         rejectClose: false,
     });
-    if (!indices) return null;
+    if (!Array.isArray(indices)) return null;
     return indices
         .map((index) => options[index]?.value)
         .filter((value): value is T => value !== undefined);
@@ -104,7 +104,8 @@ export async function promptNumber(
         },
         rejectClose: false,
     });
-    return value ?? null;
+    // Blank input: the callback returns null, so the dialog resolves to the button's action ("ok").
+    return typeof value === "number" ? value : null;
 }
 
 /** Ask for some text (multi-line). null if cancelled. */

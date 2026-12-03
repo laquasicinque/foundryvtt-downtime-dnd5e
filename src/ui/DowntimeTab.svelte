@@ -9,7 +9,7 @@
     import { v3Api } from "../runtime/api";
     import type { ActorSheet } from "../dnd5e/sheets";
     import type { Actor } from "../foundry/actors";
-    import { getSetting } from "../foundry/settings";
+    import { getSetting, onSettingChange } from "../foundry/settings";
     import { isGM as currentUserIsGM } from "../foundry/users";
     import { openReview } from "./history/ReviewApp";
     import StoreSection from "./StoreSection.svelte";
@@ -28,7 +28,15 @@
     $effect(() => sheetMode.subscribe());
 
     const isGM = currentUserIsGM();
-    const hiddenFromPlayers = !isGM && getSetting("gmOnlyMode");
+    // Follows the setting live (a GM may switch it while sheets are open).
+    let gmOnlyMode = $state(getSetting("gmOnlyMode"));
+    $effect(() =>
+        onSettingChange(
+            "gmOnlyMode",
+            () => (gmOnlyMode = getSetting("gmOnlyMode")),
+        ),
+    );
+    const hiddenFromPlayers = $derived(!isGM && gmOnlyMode);
 
     // A mounted tab belongs to one actor for its lifetime.
     const actorUuid = untrack(() => actor.uuid!);

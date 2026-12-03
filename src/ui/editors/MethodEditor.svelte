@@ -8,7 +8,10 @@
     import { randomId } from "../../foundry/utils";
     import {
         changeMethodKind,
+        dcFromRoll,
         defaultResultTable,
+        isDefaultResultTable,
+        methodProblems,
         METHOD_KIND_LABELS,
     } from "../../model/authoring/editing";
     import type {
@@ -24,6 +27,7 @@
     import RequirementsEditor from "./RequirementsEditor.svelte";
     import UsageEditor from "./UsageEditor.svelte";
     import DeltaInput from "./DeltaInput.svelte";
+    import { isOneOf } from "../../lib/guards";
 
     type Props = {
         method: MethodData;
@@ -38,6 +42,8 @@
         worldItems?: readonly TrackedItemData[];
         /** The item being edited (draft). */
         self: TrackedItemData;
+        /** How often the saved method has been used. */
+        uses?: number;
     };
 
     const {
@@ -50,6 +56,7 @@
         items,
         worldItems = [],
         self,
+        uses = 0,
     }: Props = $props();
 
     const abilities = abilityChoices();
@@ -81,20 +88,17 @@
             results: ResultTable;
         };
         // Switching between "has a DC" and "no DC" swaps the default table, unless it was customised.
-        const wasDefault =
-            JSON.stringify(stripIds(current.results)) ===
-            JSON.stringify(
-                stripIds(defaultResultTable(current.dc !== null, randomId)),
-            );
         const results =
-            wasDefault && (current.dc === null) !== (dc === null)
-                ? defaultResultTable(dc !== null, randomId)
+            isDefaultResultTable(current.results) &&
+            (current.dc === null) !== (dc === null)
+                ? defaultResultTable(
+                      dc !== null,
+                      randomId,
+                      dcFromRoll(method.kind),
+                  )
                 : current.results;
         patch({ dc, results });
     }
-
-    const stripIds = (table: ResultTable) =>
-        table.bands.map(({ id: _id, ...band }) => band);
 
     function setFallback(kind: string, key: string) {
         let fallback: ToolFallback | null = null;
@@ -106,9 +110,10 @@
     }
 
     const isCheck = $derived(
-        method.kind === "ABILITY" ||
-            method.kind === "SKILL" ||
-            method.kind === "TOOL",
+        isOneOf(method, "kind", ["ABILITY", "SKILL", "TOOL"]),
+    );
+    const problems = $derived(
+        methodProblems($state.snapshot(method) as MethodData, localize),
     );
 </script>
 
@@ -146,8 +151,23 @@
         >
     </header>
 
+    <!-- Shown while folded too: these stop the item from being saved. -->
+    {#each problems as problem, index (index)}
+        <p class="problem">
+            <i class="fas fa-triangle-exclamation"></i>
+            {problem}
+        </p>
+    {/each}
+
     {#if open}
         <div class="body">
+            {#if uses > 0}
+                <p class="hint">
+                    {localize("downtime-dnd5e.MethodEditor.Used", {
+                        count: uses,
+                    })}
+                </p>
+            {/if}
             <div class="row">
                 <label
                     >{localize("DOCUMENT.FIELDS.name.label")}
@@ -419,6 +439,7 @@
                 <BandsEditor
                     table={method.results}
                     dc={method.dc}
+                    dcFromRoll={dcFromRoll(method.kind)}
                     onchange={(results: ResultTable) => patch({ results })}
                 />
             {/if}
@@ -483,5 +504,11 @@
         font-size: 0.75rem;
         opacity: 0.7;
         margin: 0;
+    }
+    .problem {
+        font-size: 0.8rem;
+        margin: 0;
+        padding: 0 0.25rem;
+        color: var(--color-level-warning, #c80);
     }
 </style>

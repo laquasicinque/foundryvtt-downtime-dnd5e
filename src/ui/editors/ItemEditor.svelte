@@ -1,7 +1,7 @@
 <script lang="ts">
     import { localize, localizeText } from "../../foundry/i18n";
     import type { I18nKey, LocalizedText } from "../../types/i18n";
-    import { copyToClipboard, randomId } from "../../foundry/utils";
+    import { copyToClipboard, escapeHTML, randomId } from "../../foundry/utils";
     import { pickImage as openImagePicker } from "../../foundry/applications";
     import { notifyInfo } from "../../foundry/notifications";
     import { getSetting } from "../../foundry/settings";
@@ -10,9 +10,12 @@
     import {
         createFromPreset,
         defaultMethod,
+        methodProblems,
         syncCompletionMilestones,
+        withoutMethodReferences,
         METHOD_KIND_LABELS,
     } from "../../model/authoring/editing";
+    import { confirm } from "../../foundry/dialogs";
     import {
         applyPreset,
         DEFAULT_ITEM_NAME,
@@ -27,6 +30,7 @@
     import type {
         MethodData,
         MethodKind,
+        MilestoneData,
         Requirement,
         StoreRef,
         TrackedItemData,
@@ -40,6 +44,7 @@
     import RequirementsEditor from "./RequirementsEditor.svelte";
     import MilestonesEditor from "./MilestonesEditor.svelte";
     import MethodEditor from "./MethodEditor.svelte";
+    import RichTextEditor from "../RichTextEditor.svelte";
     import { parseFinite } from "../../lib/values";
 
     type Props = {
@@ -82,6 +87,30 @@
     let baselineTarget = $state(original.progress.target);
     let saving = $state(false);
     let error = $state<string | null>(null);
+
+    /** How often the saved item's milestones have fired and methods been used, for warnings. */
+    const fired = untrack(() => item?.state.milestoneFires ?? {});
+    const uses = untrack(() => {
+        const counts: Record<string, number> = {};
+        for (const event of item?.state.effectiveEvents ?? [])
+            if (event.kind === "METHOD")
+                counts[event.methodId] = (counts[event.methodId] ?? 0) + 1;
+        return counts;
+    });
+
+    /**
+     * Once a new target is entered, move what sat on the old one (completion
+     * milestones, the maximum) so the form shows what will be saved.
+     */
+    function retarget() {
+        draft = syncCompletionMilestones(
+            $state.snapshot(draft) as TrackedItemData,
+            baselineTarget,
+        );
+        // Blank (open-ended) keeps the baseline, so typing a target back moves things from it.
+        if (draft.progress.target !== null)
+            baselineTarget = draft.progress.target;
+    }
 
     // ── Tabs (a guided sequence; any tab can be opened directly) ────────────
 
@@ -206,7 +235,28 @@
                     message: at(where, p.message),
                 }));
         });
+        const { min, max } = data.progress;
         return [
+            ...(min !== null && max !== null && min > max
+                ? [
+                      {
+                          tab: "progress" as const,
+                          message: localize(
+                              "downtime-dnd5e.ItemEditor.MinAboveMax",
+                              { min, max },
+                          ),
+                      },
+                  ]
+                : []),
+            ...data.methods.flatMap((m) =>
+                methodProblems(m, localize).map((problem) => ({
+                    tab: "methods" as const,
+                    message: at(
+                        m.name || localize("downtime-dnd5e.ItemEditor.AMethod"),
+                        problem,
+                    ),
+                })),
+            ),
             ...(data.name.trim()
                 ? []
                 : [
@@ -233,8 +283,14 @@
         ];
     }
 
+    // Checked as it will be saved (after moving what sits on the target).
     const problems = $derived(
-        blockingProblems($state.snapshot(draft) as TrackedItemData),
+        blockingProblems(
+            syncCompletionMilestones(
+                $state.snapshot(draft) as TrackedItemData,
+                baselineTarget,
+            ),
+        ),
     );
     const problemCount = (id: TabId) =>
         problems.filter((p) => p.tab === id).length;
@@ -249,8 +305,33 @@
         draft.methods[index] = method;
     }
 
-    function removeMethod(index: number) {
-        draft.methods.splice(index, 1);
+    async function removeMethod(index: number) {
+        const method = draft.methods[index];
+        if (!method) return;
+        const { id, name } = method;
+        const count = uses[id] ?? 0;
+        if (count > 0) {
+            const body = localize(
+                "downtime-dnd5e.MethodEditor.RemoveUsedBody",
+                {
+                    method: name,
+                    count,
+                },
+            );
+            const ok = await confirm(
+                localize("downtime-dnd5e.MethodEditor.RemoveUsedTitle"),
+                `<p>${escapeHTML(body)}</p>`,
+            );
+            if (!ok) return;
+        }
+        // Found again by id: the list may have changed while the dialog was open.
+        const position = draft.methods.findIndex((m) => m.id === id);
+        if (position < 0) return;
+        draft.methods.splice(position, 1);
+        draft.milestones = withoutMethodReferences(
+            $state.snapshot(draft.milestones) as MilestoneData[],
+            id,
+        );
     }
 
     function moveMethod(index: number, direction: -1 | 1) {
@@ -294,14 +375,26 @@
             else await v3Api.createItem(store, changes);
             await sheet.close();
         } catch (e) {
-            // INVALID errors list the normaliser's issues.
+            // INVALID errors list the normaliser's issues, with where they are.
             const details = (
-                e as { details?: { message?: LocalizedText | string }[] }
+                e as {
+                    details?: {
+                        path?: string;
+                        message?: LocalizedText | string;
+                    }[];
+                }
             ).details;
             error = [
                 e instanceof Error ? e.message : String(e),
                 ...(Array.isArray(details)
-                    ? details.map((d) => localizeText(d.message ?? null))
+                    ? details.map((d) =>
+                          d.path && d.message
+                              ? localize("downtime-dnd5e.Data.AtPath", {
+                                    path: d.path,
+                                    problem: d.message,
+                                })
+                              : localizeText(d.message ?? null),
+                      )
                     : []),
             ]
                 .filter(Boolean)
@@ -399,6 +492,9 @@
                             ? "downtime-dnd5e.ItemEditor.AppliedCreate"
                             : "downtime-dnd5e.ItemEditor.AppliedSave",
                     )}
+                    {#if original.history.length}{localize(
+                            "downtime-dnd5e.ItemEditor.AppliedSaveHistory",
+                        )}{/if}
                 </p>
             {/if}
             <div class="row">
@@ -439,11 +535,11 @@
                     </select>
                 </label>
             </div>
-            <label
-                >{localize("DOCUMENT.FIELDS.description.label")}
-                <textarea rows="4" bind:value={draft.description}
-                ></textarea></label
-            >
+            <RichTextEditor
+                label={localize("DOCUMENT.FIELDS.description.label")}
+                name="description"
+                bind:value={draft.description}
+            />
             <div class="row">
                 <label class="check"
                     ><input type="checkbox" bind:checked={draft.hidden} />
@@ -468,6 +564,7 @@
                             (draft.progress.target = parseFinite(
                                 e.currentTarget.value,
                             ))}
+                        onchange={retarget}
                     />
                 </label>
                 <label
@@ -515,6 +612,7 @@
                     items={otherItems}
                     {worldItems}
                     self={draft}
+                    uses={uses[method.id] ?? 0}
                 />
             {:else}
                 <p class="hint">
@@ -566,6 +664,7 @@
                 items={otherItems}
                 target={draft.progress.target}
                 progress={draft.progress}
+                {fired}
             />
         </section>
 
@@ -595,7 +694,7 @@
             </p>
             {#each original.quarantine as record, index (index)}
                 <div class="record">
-                    <code>{record.path}</code>: {record.reason}
+                    <code>{record.path}</code>: {localizeText(record.reason)}
                     <button
                         type="button"
                         class="inline"

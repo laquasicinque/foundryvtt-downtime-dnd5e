@@ -1,12 +1,3 @@
-/**
- * Ambient types for this module and for consumers of its API
- * (`game.modules.get("downtime-dnd5e").api`). Classes are the read-only
- * domain objects the API returns; `*Data` are the stored JSON shapes.
- */
-type Prettify<T> = {
-    [P in keyof T]: T[P];
-} & {};
-
 declare namespace Downtime {
     type MODULE_ID = "downtime-dnd5e";
 

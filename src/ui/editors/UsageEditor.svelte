@@ -7,6 +7,7 @@
      */
     import { randomId } from "../../foundry/utils";
     import {
+        dcFromRoll,
         defaultTier,
         defaultUsageRule,
         sortTiers,
@@ -281,6 +282,7 @@
                         <BandsEditor
                             table={tier.results}
                             {dc}
+                            dcFromRoll={dcFromRoll(method.kind)}
                             onchange={(results: ResultTable) =>
                                 patchTier(index, { ...tier, results })}
                         />
@@ -294,7 +296,8 @@
             <p class="hint">
                 {localize("downtime-dnd5e.UsageEditor.FromUseNMeans")}
             </p>
-            {#each usageProblems( usage, bands.map((b) => b.id), localize ) as problem (problem)}
+            <!-- Several steps can share a problem: show each message once (it's also the key). -->
+            {#each [...new Set(usageProblems( usage, bands.map((b) => b.id), localize ))] as problem (problem)}
                 <p class="problem">
                     <i class="fas fa-triangle-exclamation"></i>
                     {problem}

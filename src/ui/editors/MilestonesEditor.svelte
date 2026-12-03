@@ -1,7 +1,8 @@
 <script lang="ts">
     import { localize } from "../../foundry/i18n";
     /** Milestones and their actions. */
-    import { randomId } from "../../foundry/utils";
+    import { escapeHTML, randomId } from "../../foundry/utils";
+    import { confirm } from "../../foundry/dialogs";
     import {
         ACTION_KIND_LABELS,
         defaultAction,
@@ -26,6 +27,8 @@
         items: readonly TrackedItemData[];
         target: number | null;
         progress: ProgressConfig;
+        /** How often each saved milestone has fired, by id. */
+        fired?: Readonly<Record<string, number>>;
     };
 
     const {
@@ -36,6 +39,7 @@
         items,
         target,
         progress,
+        fired = {},
     }: Props = $props();
 
     const checkContext = $derived({ store, progress, items, t: localize });
@@ -54,8 +58,24 @@
         onchange([...snapshot(), defaultMilestone(randomId, target ?? 10)]);
     }
 
-    function remove(index: number) {
-        onchange(snapshot().filter((_, i) => i !== index));
+    async function remove(index: number) {
+        const milestone = milestones[index];
+        if (!milestone) return;
+        const { id, label, at } = milestone;
+        const count = fired[id] ?? 0;
+        if (count > 0) {
+            const body = localize(
+                "downtime-dnd5e.MilestonesEditor.RemoveFiredBody",
+                { milestone: label || String(at), count },
+            );
+            const ok = await confirm(
+                localize("downtime-dnd5e.MilestonesEditor.RemoveFiredTitle"),
+                `<p>${escapeHTML(body)}</p>`,
+            );
+            if (!ok) return;
+        }
+        // By id: the list may have changed while the dialog was open.
+        onchange(snapshot().filter((m) => m.id !== id));
     }
 
     function setActions(index: number, actions: MilestoneAction[]) {
@@ -184,7 +204,14 @@
                     })}
                 </p>
             {/if}
-            {#each milestoneProblems(milestone, checkContext) as problem (problem.message)}
+            {#if fired[milestone.id]}
+                <p class="hint">
+                    {localize("downtime-dnd5e.MilestonesEditor.Fired", {
+                        count: fired[milestone.id] ?? 0,
+                    })}
+                </p>
+            {/if}
+            {#each milestoneProblems(milestone, checkContext) as problem, pi (pi)}
                 <p class="problem" class:blocking={problem.blocking}>
                     <i class="fas fa-triangle-exclamation"></i>
                     {problem.message}

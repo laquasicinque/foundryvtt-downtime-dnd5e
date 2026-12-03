@@ -97,6 +97,44 @@ describe("EVERY (repeating) milestones", () => {
         expect(detectMilestones([every8], 20, 10, {})).toHaveLength(0);
     });
 
+    it("doesn't fire again for a batch already reached (peak)", () => {
+        // Reached 8, corrected down to 7, back up: only batches above the peak pay.
+        expect(detectMilestones([every8], 7, 8, { batch: 1 }, 8)).toHaveLength(
+            0,
+        );
+        expect(detectMilestones([every8], 7, 16, { batch: 1 }, 8)).toHaveLength(
+            1,
+        );
+        expect(
+            detectMilestones([every8], 7, 24, { batch: 1 }, 15),
+        ).toHaveLength(2);
+    });
+
+    it("pays from the peak, not the fire count (after a reset or a new step size)", () => {
+        // Fired twice, then SET back to 0: the peak is 0 again.
+        expect(detectMilestones([every8], 0, 8, { batch: 2 }, 0)).toHaveLength(
+            1,
+        );
+        // Fired twice at step 8, step changed to 16 at progress 16.
+        const every16 = { ...every8, at: 16 };
+        expect(
+            detectMilestones([every16], 16, 32, { batch: 2 }, 16),
+        ).toHaveLength(1);
+    });
+
+    it("ignores the peak for CROSS and EXACT", () => {
+        const cross = milestone({ id: "c", at: 8, maxTimes: null });
+        const exact = milestone({
+            id: "e",
+            at: 8,
+            match: "EXACT",
+            maxTimes: null,
+        });
+        expect(
+            detectMilestones([cross, exact], 7, 8, {}, 10).map((m) => m.id),
+        ).toEqual(["c", "e"]);
+    });
+
     it("respects maxTimes across firings", () => {
         const capped = { ...every8, maxTimes: 3 };
         expect(detectMilestones([capped], 0, 40, { batch: 1 })).toHaveLength(2);
@@ -113,6 +151,19 @@ describe("EVERY (repeating) milestones", () => {
             inBatch: 0,
             size: 8,
             batches: 0,
+        });
+    });
+
+    it("counts batches from the peak, so a dip shows how far back it is", () => {
+        expect(repeatProgress(7, 8, 8)).toEqual({
+            inBatch: -1,
+            size: 8,
+            batches: 1,
+        });
+        expect(repeatProgress(10, 8, 8)).toEqual({
+            inBatch: 2,
+            size: 8,
+            batches: 1,
         });
     });
 });

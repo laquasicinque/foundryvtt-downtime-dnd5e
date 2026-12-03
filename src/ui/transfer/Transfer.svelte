@@ -15,10 +15,13 @@
         ReferenceChoice,
         TransferChoices,
         TransferMode,
+        TransferPlacement,
     } from "../../types/transfer";
     import type { Id, StoreRef } from "../../types/data";
     import { storeKey, WORLD_STORE } from "../../model/storage/stores";
     import { v3Api } from "../../runtime/api";
+    import { placeInStore } from "../actions";
+    import { watchStore } from "../StoreState.svelte";
 
     type Props = {
         store: StoreRef;
@@ -27,6 +30,8 @@
         dest: StoreRef | null;
         /** COPY: a fresh copy (Ctrl-drop), MOVE: the item itself. */
         mode: TransferMode;
+        /** Where a drop put it in the destination; null: by category name, at the end. */
+        placement: TransferPlacement | null;
         sheet: { close(): Promise<unknown> };
     };
 
@@ -35,12 +40,14 @@
         itemIds,
         dest: initialDest,
         mode: initialMode,
+        placement: initialPlacement,
         sheet,
     }: Props = $props();
     // The dialog is for one transfer: the props are fixed for its lifetime.
     const source = untrack(() => store);
     const fixedDest = untrack(() => initialDest);
     const mode = untrack(() => initialMode);
+    const placement = untrack(() => initialPlacement);
 
     const CHOICE_LABELS: Record<ReferenceChoice, I18nKey> = {
         INCLUDE: "downtime-dnd5e.Transfer.Choice.INCLUDE",
@@ -94,16 +101,41 @@
             "another character",
     );
     const same = $derived(storeKey(dest) === storeKey(source));
+
+    /** The GM's choices, plus the drop's category. */
+    function allChoices(): TransferChoices {
+        const picked = $state.snapshot(choices) as TransferChoices;
+        return placement
+            ? { ...picked, categoryId: placement.categoryId }
+            : picked;
+    }
+
+    // Re-plan when the stores change while the dialog is open (a player's
+    // progress, another GM's edit).
+    let version = $state(0);
+    $effect(() => {
+        const refs = new Map(
+            [source, dest, WORLD_STORE].map((ref) => [storeKey(ref), ref]),
+        );
+        const stops = [...refs.values()].map((ref) =>
+            watchStore(ref, () => version++),
+        );
+        return () => {
+            for (const stop of stops) stop();
+        };
+    });
+
     // Sync for reactivity: the source's sheet is open, and the destinations are world stores.
-    const plan = $derived(
-        v3Api.previewTransferSync(
+    const plan = $derived.by(() => {
+        void version;
+        return v3Api.previewTransferSync(
             source,
             itemIds,
             dest,
             mode,
-            $state.snapshot(choices) as TransferChoices,
-        ),
-    );
+            allChoices(),
+        );
+    });
 
     const WHY: Record<"DEPENDENCY" | "INCOMING", I18nKey> = {
         DEPENDENCY: "downtime-dnd5e.Transfer.Why.DEPENDENCY",
@@ -113,20 +145,35 @@
     async function confirm() {
         busy = true;
         error = null;
+        // As confirmed: the plan re-derives as soon as the stores change.
+        const { entries } = plan;
+        const target = dest;
         try {
-            await v3Api.transfer(
+            const transferred = await v3Api.transfer(
                 source,
                 itemIds,
-                dest,
+                target,
                 mode,
-                $state.snapshot(choices) as TransferChoices,
+                allChoices(),
             );
+            // Where it was dropped (new items go at the end).
+            if (placement)
+                for (const entry of entries) {
+                    const destId = transferred[entry.sourceId];
+                    if (entry.why === "SELECTED" && destId)
+                        await placeInStore(
+                            target,
+                            destId,
+                            placement.beforeId,
+                            entry.name,
+                        );
+                }
             notifyInfo(
                 localize(
                     mode === "MOVE"
                         ? "downtime-dnd5e.Transfer.Moved"
                         : "downtime-dnd5e.Transfer.CopiedCount",
-                    { count: plan.entries.length },
+                    { count: entries.length },
                 ),
             );
             await sheet.close();

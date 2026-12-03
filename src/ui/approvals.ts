@@ -1,7 +1,3 @@
-/**
- * GM approval of pending milestone actions, shared by the chat
- * card and the history window. GM_PICKS actions ask who receives them.
- */
 import { MilestoneEvent } from "../domain/HistoryEvent";
 import type { TrackedItem } from "../domain/TrackedItem";
 import { approvalCandidates } from "../model/views/methodCard";

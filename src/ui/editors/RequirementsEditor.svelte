@@ -65,16 +65,24 @@
         worldStore: worldItems.length ? worldItems : null,
         actingActorStore: null,
     });
-    /** Everything a reference can be picked from, with world items marked. */
+    /**
+     * Everything a reference can be picked from, with world items marked. A
+     * world item with the same id as one here (a copy keeps its id) is left
+     * out: a reference to that id finds this store's item first.
+     */
     const refOptions = $derived([
         ...items.map((i) => ({ id: i.id, label: i.name, item: i })),
-        ...worldItems.map((i) => ({
-            id: i.id,
-            label: localize("downtime-dnd5e.RequirementsEditor.WorldItem", {
-                item: i.name,
-            }),
-            item: i,
-        })),
+        ...worldItems
+            .filter(
+                (w) => w.id !== self.id && !items.some((i) => i.id === w.id),
+            )
+            .map((i) => ({
+                id: i.id,
+                label: localize("downtime-dnd5e.RequirementsEditor.WorldItem", {
+                    item: i.name,
+                }),
+                item: i,
+            })),
     ]);
 
     /** Fill an item match from a dropped Item: identifier, then source, then name. */
@@ -577,7 +585,7 @@
             <p class="describe">
                 {describeRequirement(requirement, labels, refs)}
             </p>
-            {#each requirementProblems(requirement, localize, refs) as problem (problem.message)}
+            {#each requirementProblems(requirement, localize, refs) as problem, pi (pi)}
                 <p class="problem" class:blocking={problem.blocking}>
                     <i class="fas fa-triangle-exclamation"></i>
                     {problem.message}

@@ -29,12 +29,22 @@ import {
     sortTiers,
     templateFrom,
     tierKindsFor,
+    dcFromRoll,
+    isDefaultResultTable,
+    methodProblems,
+    withoutMethodReferences,
 } from "../../../model/authoring/editing";
 import { parseTrackedItem } from "../../../model/storage/normalize/item";
 import { naturalOf, toClientRoll } from "../../../model/rules/rolls";
 import { counterIds, item, skillMethod } from "../../helpers/fixtures";
 import { HistoryBuilder } from "../../helpers/HistoryBuilder";
-import type { CheckMethodData, ResultTable } from "../../../types/data";
+import type {
+    CheckMethodData,
+    MethodData,
+    MilestoneAction,
+    Recipient,
+    ResultTable,
+} from "../../../types/data";
 
 const ids = () => counterIds("e");
 
@@ -589,5 +599,217 @@ describe("parseProgressInput", () => {
         expect(parseProgressInput("")).toBeNull();
         expect(parseProgressInput("abc")).toBeNull();
         expect(parseProgressInput("+")).toBeNull();
+    });
+
+    it("sets signed values after '='", () => {
+        expect(parseProgressInput("=-3")).toEqual({ kind: "set", value: -3 });
+        expect(parseProgressInput(" = −3 ")).toEqual({
+            kind: "set",
+            value: -3,
+        });
+        expect(parseProgressInput("=+4")).toEqual({ kind: "set", value: 4 });
+        expect(parseProgressInput("=7")).toEqual({ kind: "set", value: 7 });
+        expect(parseProgressInput("=")).toBeNull();
+        expect(parseProgressInput("==3")).toBeNull();
+        expect(parseProgressInput("+=3")).toBeNull();
+    });
+
+    it("reads zero changes as no change and rejects other number formats", () => {
+        expect(parseProgressInput("+0")).toEqual({ kind: "adjust", delta: 0 });
+        expect(parseProgressInput("-0")).toEqual({ kind: "adjust", delta: 0 });
+        expect(parseProgressInput("=-0")).toEqual({ kind: "set", value: 0 });
+        expect(parseProgressInput("1,5")).toBeNull();
+        expect(parseProgressInput(".5")).toBeNull();
+        expect(parseProgressInput("1e3")).toBeNull();
+        expect(parseProgressInput("NaN")).toBeNull();
+        expect(parseProgressInput("Infinity")).toBeNull();
+    });
+});
+
+describe("tool methods without a DC", () => {
+    it("default to the roll's DC when it has one, else its total", () => {
+        expect(dcFromRoll("TOOL")).toBe(true);
+        expect(dcFromRoll("SKILL")).toBe(false);
+        expect(dcFromRoll("MACRO")).toBe(false);
+        const table = defaultResultTable(false, ids(), true);
+        const delta = (total: number, dc: number | null) =>
+            resolveBand(table, { total, natural: 10, dc })?.effect.delta;
+        expect(delta(17, 15)).toEqual({ kind: "STATIC", value: 1 });
+        expect(delta(12, 15)).toEqual({ kind: "STATIC", value: 0 });
+        expect(delta(12, null)).toEqual({ kind: "FORMULA", formula: "@total" });
+    });
+
+    it("recognises every default table, whatever its ids", () => {
+        expect(isDefaultResultTable(defaultResultTable(true, ids()))).toBe(
+            true,
+        );
+        expect(isDefaultResultTable(defaultResultTable(false, ids()))).toBe(
+            true,
+        );
+        expect(
+            isDefaultResultTable(defaultResultTable(false, ids(), true)),
+        ).toBe(true);
+        const custom = defaultResultTable(true, ids());
+        custom.bands[0]!.effect = { delta: { kind: "STATIC", value: 2 } };
+        expect(isDefaultResultTable(custom)).toBe(false);
+    });
+});
+
+describe("authoring problems the normaliser would reject", () => {
+    const parseWith = (method: MethodData) =>
+        parseTrackedItem(
+            {
+                ...createFromPreset(
+                    "goal",
+                    { name: "x", target: 10 },
+                    ids(),
+                    t,
+                ),
+                methods: [method],
+            },
+            { randomId: ids(), t },
+        );
+
+    it("flags a tool or macro not chosen yet, and an empty formula", () => {
+        expect(methodProblems(defaultMethod("TOOL", ids(), t), t)).toEqual([
+            t("downtime-dnd5e.MethodEditor.Problem.ChooseTool"),
+        ]);
+        expect(methodProblems(defaultMethod("MACRO", ids(), t), t)).toEqual([
+            t("downtime-dnd5e.MethodEditor.Problem.ChooseMacro"),
+        ]);
+        const fixed = defaultMethod("FIXED", ids(), t);
+        if (fixed.kind !== "FIXED") throw new Error("expected FIXED");
+        fixed.effect = { delta: { kind: "FORMULA", formula: "" } };
+        expect(methodProblems(fixed, t)).toEqual([
+            t("downtime-dnd5e.MethodEditor.Problem.EmptyFormula"),
+        ]);
+        // Each flagged method is what the normaliser sets aside.
+        for (const method of [
+            defaultMethod("TOOL", ids(), t),
+            defaultMethod("MACRO", ids(), t),
+            fixed,
+        ])
+            expect(parseWith(method).value?.methods).toHaveLength(0);
+    });
+
+    it("has nothing to say about a valid method", () => {
+        for (const kind of ["ABILITY", "SKILL", "FIXED", "MANUAL"] as const)
+            expect(methodProblems(defaultMethod(kind, ids(), t), t)).toEqual(
+                [],
+            );
+    });
+
+    it("changing kind turns usage steps the new kind can't have into ones it can", () => {
+        const fixed = defaultMethod("FIXED", ids(), t);
+        const skill = defaultMethod("SKILL", ids(), t);
+        const withTier = (method: MethodData, kind: "EFFECT" | "RESULTS") => ({
+            ...method,
+            usage: {
+                ...defaultUsageRule(),
+                tiers: [defaultTier(kind, 2, method, ids())],
+            },
+        });
+        const fixedToSkill = changeMethodKind(
+            withTier(fixed, "EFFECT"),
+            "SKILL",
+            ids(),
+            t,
+        );
+        expect(fixedToSkill.usage?.tiers.map((tier) => tier.kind)).toEqual([
+            "RESULTS",
+        ]);
+        const skillToFixed = changeMethodKind(
+            withTier(skill, "RESULTS"),
+            "FIXED",
+            ids(),
+            t,
+        );
+        expect(skillToFixed.usage?.tiers.map((tier) => tier.kind)).toEqual([
+            "EFFECT",
+        ]);
+        const skillToManual = changeMethodKind(
+            withTier(skill, "RESULTS"),
+            "MANUAL",
+            ids(),
+            t,
+        );
+        expect(skillToManual.usage?.tiers.map((tier) => tier.kind)).toEqual([
+            "NORMAL",
+        ]);
+        for (const method of [fixedToSkill, skillToFixed, skillToManual]) {
+            expect(methodProblems(method, t)).toEqual([]);
+            const parsed = parseWith(method);
+            expect(parsed.value?.methods).toHaveLength(1);
+            expect(parsed.value?.quarantine).toEqual([]);
+        }
+    });
+
+    it("flags a usage step that doesn't fit the method's kind", () => {
+        const skill = defaultMethod("SKILL", ids(), t);
+        const fixed = defaultMethod("FIXED", ids(), t);
+        const method = {
+            ...fixed,
+            usage: {
+                ...defaultUsageRule(),
+                tiers: [defaultTier("RESULTS", 3, skill, ids())],
+            },
+        } as MethodData;
+        expect(methodProblems(method, t)).toEqual([
+            t("downtime-dnd5e.MethodEditor.Problem.UsageStepKind", {
+                from: 3,
+            }),
+        ]);
+    });
+});
+
+describe("moving the target", () => {
+    it("moves a maximum that sat on the old target", () => {
+        const goal = createFromPreset(
+            "goal",
+            { name: "Train", target: 10 },
+            ids(),
+            t,
+        );
+        const raised = {
+            ...goal,
+            progress: { ...goal.progress, target: 20 },
+        };
+        const synced = syncCompletionMilestones(raised, 10);
+        expect(synced.progress).toEqual({ target: 20, min: 0, max: 20 });
+        expect(synced.milestones[0]!.at).toBe(20);
+
+        const capped = {
+            ...goal,
+            progress: { target: 20, min: 0, max: 15 },
+        };
+        expect(syncCompletionMilestones(capped, 10).progress.max).toBe(15);
+    });
+});
+
+describe("withoutMethodReferences", () => {
+    it("drops a removed method from 'contributed via' filters", () => {
+        const contributors = {
+            ...defaultRecipient("CONTRIBUTORS"),
+        } as Extract<Recipient, { type: "CONTRIBUTORS" }>;
+        const grant = {
+            ...defaultAction("GRANT_ITEM", ids(), t),
+            recipient: {
+                ...contributors,
+                filter: { ...contributors.filter, methodIds: ["a", "b"] },
+            },
+        } as MilestoneAction;
+        const milestone = {
+            ...defaultMilestone(ids(), 10),
+            actions: [grant, defaultAction("ANNOUNCE", ids(), t)],
+        };
+        const [fixed] = withoutMethodReferences([milestone], "a");
+        const recipient = (fixed!.actions[0] as { recipient: Recipient })
+            .recipient;
+        expect(
+            recipient.type === "CONTRIBUTORS" && recipient.filter.methodIds,
+        ).toEqual(["b"]);
+        expect(fixed!.actions[1]).toEqual(milestone.actions[1]);
+        // Nothing to change: the same milestones come back.
+        expect(withoutMethodReferences([milestone], "c")[0]).toEqual(milestone);
     });
 });

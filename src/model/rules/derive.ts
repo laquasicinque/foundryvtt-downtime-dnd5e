@@ -19,6 +19,11 @@ export interface TrackedItemState {
     value: number;
     /** Folded value before display clamping. Differs only if bounds changed later. */
     rawValue: number;
+    /**
+     * Highest folded value since the last SET that lowered progress (or since
+     * the start). Repeating (EVERY) milestones pay only for batches above it.
+     */
+    peak: number;
     percent: number | null;
     completed: boolean;
     everCompleted: boolean;
@@ -86,6 +91,7 @@ export function deriveState(item: TrackedItemData): TrackedItemState {
     const events = effectiveEvents(item.history);
 
     let rawValue = 0;
+    let peak = 0;
     let completed = false;
     let everCompleted = false;
     let completedAt: number | null = null;
@@ -112,9 +118,16 @@ export function deriveState(item: TrackedItemData): TrackedItemState {
             case "ADJUST":
             case "LEGACY":
                 rawValue += event.progress.applied;
+                peak = Math.max(peak, rawValue);
                 break;
             case "SET":
                 rawValue = event.value;
+                // Setting progress lower starts the count again from there;
+                // nudges (ADJUST) down and back up don't.
+                peak =
+                    event.value < event.before
+                        ? event.value
+                        : Math.max(peak, event.value);
                 break;
             case "MILESTONE":
                 milestoneFires[event.milestoneId] =
@@ -160,6 +173,7 @@ export function deriveState(item: TrackedItemData): TrackedItemState {
     return {
         value,
         rawValue,
+        peak,
         percent: percentOf(value, item.progress.target),
         completed,
         everCompleted,

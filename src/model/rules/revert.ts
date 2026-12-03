@@ -1,7 +1,8 @@
-import { actionResults, effectiveEvents } from "./derive";
+import { actionResults, effectiveEvents, revertedEventIds } from "./derive";
 
 import type {
     EventBaseData,
+    Id,
     MilestoneEventData,
     ProgressEventData,
     RevertEventData,
@@ -36,6 +37,35 @@ export function hasOwnHistory(
     return !!item && effectiveEvents(item.history).length > 0;
 }
 
+/**
+ * `RevertContext.checkAdjustment` for the item an ADJUST_PROGRESS action
+ * wrote to: nothing to undo when the item is gone or the event was already
+ * reverted there; otherwise it must be the item's latest change and
+ * revertable itself.
+ */
+export async function checkAdjustmentOn(
+    target: TrackedItemData | null,
+    eventId: Id,
+    ctx: RevertContext,
+): ReturnType<RevertContext["checkAdjustment"]> {
+    if (!target || revertedEventIds(target.history).has(eventId))
+        return { ok: true };
+    if (latestProgressEvent(target)?.id !== eventId)
+        return {
+            ok: false,
+            notLatest: true,
+            reason: `${target.name} has newer changes`,
+        };
+    const plan = await planRevert(target, ctx);
+    if (plan && !canRevert(plan))
+        return {
+            ok: false,
+            notLatest: false,
+            reason: `${target.name} can't be reverted`,
+        };
+    return { ok: true };
+}
+
 export async function planRevert(
     item: TrackedItemData,
     ctx: RevertContext,
@@ -62,7 +92,12 @@ export async function planRevert(
         const milestone = item.milestones.find(
             (m) => m.id === milestoneEvent.milestoneId,
         );
-        if (!milestone || !milestone.revertWithCause) {
+        // A removed milestone goes by how it was when it fired (older events: kept).
+        const revertWithCause =
+            milestone?.revertWithCause ??
+            milestoneEvent.milestone?.revertWithCause ??
+            false;
+        if (!revertWithCause) {
             plan.keptMilestoneEventIds.push(milestoneEvent.id);
             continue;
         }
@@ -145,11 +180,17 @@ export async function planRevert(
                     break;
                 }
                 case "MACRO": {
-                    const action = milestone.actions.find(
+                    const action = milestone?.actions.find(
                         (a) => a.id === result.actionId,
                     );
+                    // The current action's undo macro, else the one it had when it ran.
                     const undoMacroUuid =
-                        action?.kind === "MACRO" ? action.undoMacroUuid : null;
+                        (action?.kind === "MACRO"
+                            ? action.undoMacroUuid
+                            : null) ||
+                        result.undoMacroUuid ||
+                        original.undoMacroUuid ||
+                        null;
                     if (undoMacroUuid) {
                         plan.undo.push({
                             kind: "RUN_UNDO_MACRO",

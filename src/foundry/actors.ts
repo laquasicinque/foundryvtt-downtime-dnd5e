@@ -83,6 +83,15 @@ export function worldActors(): Actor[] {
     return [...game.actors].map(asActor);
 }
 
+/** The actors of unlinked tokens on every scene. */
+export function unlinkedTokenActors(): Actor[] {
+    return [...game.scenes].flatMap((scene) =>
+        [...scene.tokens].flatMap((token) =>
+            !token.actorLink && token.actor ? [asActor(token.actor)] : [],
+        ),
+    );
+}
+
 /** An unlinked token's actor (its data is the base actor's plus the token's delta). */
 export function isTokenActor(actor: Actor): boolean {
     return actorDocument(actor).isToken;
@@ -123,6 +132,14 @@ export function hasPlayerOwner(actor: Actor): boolean {
 /** This client's user owns the actor. */
 export function isOwnedByCurrentUser(actor: Actor): boolean {
     return actorDocument(actor).isOwner;
+}
+
+/** Ids of the non-GM users with OWNER permission on the actor. */
+export function playerOwnerIds(actor: Actor): string[] {
+    const doc = actorDocument(actor);
+    return game.users.contents
+        .filter((user) => !user.isGM && doc.testUserPermission(user, "OWNER"))
+        .map((user) => user.id!);
 }
 
 export function isOwnedBy(actor: Actor, userId: string): boolean {

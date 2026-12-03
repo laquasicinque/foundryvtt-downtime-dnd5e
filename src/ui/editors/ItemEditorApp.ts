@@ -7,6 +7,7 @@ import {
     type Configuration,
     SvelteApplication,
 } from "../../foundry/SvelteApplication";
+import { showApplication } from "../../foundry/applications";
 import { randomId } from "../../foundry/utils";
 import ItemEditor from "./ItemEditor.svelte";
 
@@ -51,13 +52,23 @@ export class ItemEditorApp extends SvelteApplication<ItemEditorContext> {
     }
 }
 
+/** The editor for `item`; brings it to the front if it's already open (keeping unsaved edits). */
 export function openTrackedItemEditor(item: TrackedItem) {
-    void new ItemEditorApp({
-        id: `${CONSTANTS.MODULE_ID}-item-editor-${item.id}`,
-        item,
-        store: item.store,
-        categoryId: null,
-    } as never).render({ force: true });
+    const key =
+        item.store.kind === "WORLD"
+            ? "world"
+            : item.store.actorUuid.replaceAll(".", "-");
+    const id = `${CONSTANTS.MODULE_ID}-item-editor-${key}-${item.id}`;
+    showApplication(
+        id,
+        () =>
+            new ItemEditorApp({
+                id,
+                item,
+                store: item.store,
+                categoryId: null,
+            } as never),
+    );
 }
 
 /** The form for a new item in `store`; nothing is created until it's saved. */

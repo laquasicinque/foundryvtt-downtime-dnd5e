@@ -8,6 +8,8 @@ import type { DeltaSpec, ResultTable } from "../types/data";
 import { abilityLabel, skillLabel, toolLabel } from "../dnd5e/config";
 import { localize } from "../foundry/i18n";
 import { ACTION_LABELS, STATUS_LABELS } from "../model/views/methodCard";
+import { Iter } from "it-al";
+import { isOneOf } from "../lib/guards";
 
 export const signed = (n: number) => (n >= 0 ? `+${n}` : `${n}`);
 
@@ -29,7 +31,7 @@ function describeDelta(delta: DeltaSpec): string {
 
 /** "+1 on a pass", "+3 on a 20 · +1 on a pass", "+roll total" … */
 function describeResults(results: ResultTable): string {
-    const parts = results.bands
+    return Iter.from(results.bands)
         .filter(
             (band) =>
                 !(
@@ -41,8 +43,10 @@ function describeResults(results: ResultTable): string {
             band.label
                 ? `${describeDelta(band.effect.delta)} ${band.label}`
                 : describeDelta(band.effect.delta),
-        );
-    return [...new Set(parts)].slice(0, 3).join(" / ");
+        )
+        .unique()
+        .take(3)
+        .join(" / ");
 }
 
 /** One-line "what this does" for a method card. */
@@ -134,7 +138,9 @@ export function describeEvent(event: AnyHistoryEvent): string {
                 { value: data.value },
             );
         case "MILESTONE": {
-            const milestone = event.item.milestone(data.milestoneId);
+            // A removed milestone reads as it was when it fired (older events: "?").
+            const milestone =
+                event.item.milestone(data.milestoneId) ?? data.milestone;
             const actions = data.actions.map((a) =>
                 a.status === "APPLIED"
                     ? localize(ACTION_LABELS[a.kind])
@@ -188,11 +194,7 @@ export function describeEvent(event: AnyHistoryEvent): string {
 /** Progress change for history lists ("" for events without one). */
 export function eventDelta(event: AnyHistoryEvent): string {
     const data = event.data;
-    if (
-        data.kind === "METHOD" ||
-        data.kind === "ADJUST" ||
-        data.kind === "LEGACY"
-    ) {
+    if (isOneOf(data, "kind", ["METHOD", "ADJUST", "LEGACY"])) {
         const clamped =
             data.progress.requested !== data.progress.applied
                 ? ` ${localize("downtime-dnd5e.Card.OfRequested", { requested: signed(data.progress.requested) })}`

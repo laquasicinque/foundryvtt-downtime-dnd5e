@@ -3,17 +3,24 @@
  */
 import type { ActionEffects, ActionExecutionContext } from "../types/commands";
 import { actorFromUuid, hasPlayerOwner } from "../foundry/actors";
-import { createChatMessage, gmUserIds, speakerFor } from "../foundry/chat";
+import {
+    createChatMessage,
+    createChatMessageOnce,
+    gmUserIds,
+    speakerFor,
+} from "../foundry/chat";
 import {
     createEmbedded,
+    createEmbeddedOnce,
     deleteByUuids,
     documentData,
 } from "../foundry/documents";
-import { localize } from "../foundry/i18n";
+import { localizeText } from "../foundry/i18n";
 import { executeMacro, findMacro } from "../foundry/macros";
 import { getSetting } from "../foundry/settings";
 import { currentUser } from "../foundry/users";
 import { escapeHTML as escape, setProperty } from "../foundry/utils";
+import { CONSTANTS } from "../constants";
 import { CommandError, localized } from "../model/commands/CommandError";
 import { deriveState } from "../model/rules/derive";
 
@@ -36,6 +43,26 @@ async function requireActor(uuid: string) {
             localized("downtime-dnd5e.Effect.ActorNotFound", { uuid }),
         );
     return actor;
+}
+
+/** Create on the actor; with `documentId`, only once (see ActionEffects). */
+async function createOn(
+    actor: unknown,
+    type: "Item" | "ActiveEffect",
+    data: object,
+    documentId: string | undefined,
+): Promise<string[]> {
+    if (documentId === undefined) return createEmbedded(actor, type, [data]);
+    const created = await createEmbeddedOnce(actor, type, data, documentId);
+    // Never adopt (and so later delete on a revert) a document this didn't make.
+    if (!created)
+        throw new CommandError(
+            "FAILED",
+            localized("downtime-dnd5e.Effect.DocumentIdTaken", {
+                id: documentId,
+            }),
+        );
+    return created;
 }
 
 /** Unknown actors count as player-owned (announced to everyone). */
@@ -69,7 +96,7 @@ async function whisperFor(
 }
 
 export const foundryEffects: ActionEffects = {
-    async grantItem(sourceUuid, quantity, actorUuid) {
+    async grantItem(sourceUuid, quantity, actorUuid, documentId) {
         const actor = await requireActor(actorUuid);
         const source = await sourceDocument(sourceUuid);
         if (source.documentName !== "Item")
@@ -82,13 +109,13 @@ export const foundryEffects: ActionEffects = {
         const { data } = source;
         delete data._id;
         const system = data.system as { quantity?: number } | undefined;
-        if (quantity > 1 && typeof system?.quantity === "number")
+        if (quantity >= 1 && typeof system?.quantity === "number")
             system.quantity = quantity;
         setProperty(data, "_stats.compendiumSource", sourceUuid);
-        return createEmbedded(actor, "Item", [data]);
+        return createOn(actor, "Item", data, documentId);
     },
 
-    async applyEffect(sourceUuid, actorUuid) {
+    async applyEffect(sourceUuid, actorUuid, documentId) {
         const actor = await requireActor(actorUuid);
         const source = await sourceDocument(sourceUuid);
         if (source.documentName !== "ActiveEffect")
@@ -101,10 +128,10 @@ export const foundryEffects: ActionEffects = {
         const { data } = source;
         delete data._id;
         data.origin = sourceUuid;
-        return createEmbedded(actor, "ActiveEffect", [data]);
+        return createOn(actor, "ActiveEffect", data, documentId);
     },
 
-    async announce(message, audience, ctx) {
+    async announce(message, audience, ctx, messageId) {
         const whisper = await whisperFor(audience, ctx);
         if (whisper === false) return;
         const actorUuid =
@@ -119,21 +146,32 @@ export const foundryEffects: ActionEffects = {
             item: ctx.item.name,
             milestone: milestone?.label ?? "",
         };
-        const text =
-            message ??
-            (milestone?.label
-                ? localize("downtime-dnd5e.V3.MilestoneReached", vars)
-                : localize("downtime-dnd5e.V3.ItemCompleted", vars));
+        // The default text is kept as a key so each viewer reads it in their own language.
+        const announcement =
+            message === null
+                ? localized(
+                      milestone?.label
+                          ? "downtime-dnd5e.V3.MilestoneReached"
+                          : "downtime-dnd5e.V3.ItemCompleted",
+                      vars,
+                  )
+                : null;
+        const text = message ?? localizeText(announcement);
         // Mirrors the V1 completion card.
         const content = `<div class="dnd5e chat-card item-card">
   <header class="card-header flexrow"><h3 class="item-name">${escape(ctx.item.name)}</h3></header>
   <div class="card-content">${escape(text)}</div>
 </div>`;
-        await createChatMessage({
+        const data = {
             content,
             speaker: actor ? speakerFor(actor) : undefined,
             ...(whisper && { whisper }),
-        });
+            ...(announcement && {
+                flags: { [CONSTANTS.MODULE_ID]: { announcement } },
+            }),
+        };
+        if (messageId === undefined) await createChatMessage(data);
+        else await createChatMessageOnce(data, messageId);
     },
 
     async runMacro(macroUuid, ctx) {

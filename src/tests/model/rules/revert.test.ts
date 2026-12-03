@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { deriveState } from "../../../model/rules/derive";
 import {
     canRevert,
+    checkAdjustmentOn,
     hasOwnHistory,
     latestProgressEvent,
     planRevert,
@@ -139,6 +140,71 @@ describe("planRevert", () => {
         });
     });
 
+    it("goes by how a removed milestone was when it fired", async () => {
+        const fired = (revertWithCause: boolean) =>
+            new HistoryBuilder()
+                .method("e1", 10)
+                .milestone("ms-e1", "removed", "e1", [
+                    { actionId: "a-complete", kind: "COMPLETE" },
+                    {
+                        actionId: "a-macro",
+                        kind: "MACRO",
+                        undoMacroUuid: "Macro.undo",
+                    },
+                ])
+                .events.map((event) =>
+                    event.kind === "MILESTONE"
+                        ? {
+                              ...event,
+                              milestone: { label: "", at: 10, revertWithCause },
+                          }
+                        : event,
+                );
+        const plan = (await planRevert(
+            item({ history: fired(true), milestones: [] }),
+            ctx,
+        ))!;
+        expect(plan.revertedMilestoneEventIds).toEqual(["ms-e1"]);
+        expect(canRevert(plan)).toBe(true);
+        expect(plan.undo).toContainEqual({
+            kind: "RUN_UNDO_MACRO",
+            milestoneEventId: "ms-e1",
+            actionId: "a-macro",
+            macroUuid: "Macro.undo",
+        });
+
+        const kept = (await planRevert(
+            item({ history: fired(false), milestones: [] }),
+            ctx,
+        ))!;
+        expect(kept.keptMilestoneEventIds).toEqual(["ms-e1"]);
+    });
+
+    it("undoes a macro action that's since been removed with the undo macro it ran with", async () => {
+        const history = new HistoryBuilder()
+            .method("e1", 10)
+            .milestone("ms-e1", "ms1", "e1", [
+                {
+                    actionId: "gone",
+                    kind: "MACRO",
+                    undoMacroUuid: "Macro.undo",
+                },
+            ]).events;
+        const plan = (await planRevert(
+            item({ history, milestones: [milestone({ actions: [] })] }),
+            ctx,
+        ))!;
+        expect(plan.blockers).toEqual([]);
+        expect(plan.undo).toEqual([
+            {
+                kind: "RUN_UNDO_MACRO",
+                milestoneEventId: "ms-e1",
+                actionId: "gone",
+                macroUuid: "Macro.undo",
+            },
+        ]);
+    });
+
     it("deletes granted documents and never blocks on announcements", async () => {
         const history = new HistoryBuilder()
             .method("e1", 10)
@@ -233,6 +299,31 @@ describe("planRevert", () => {
         ))!;
         expect(plan.undo).toEqual([]);
         expect(canRevert(plan)).toBe(true);
+    });
+});
+
+describe("checkAdjustmentOn", () => {
+    it("is fine when the item is gone or the adjustment was already reverted", async () => {
+        expect(await checkAdjustmentOn(null, "x1", ctx)).toEqual({ ok: true });
+        const reverted = new HistoryBuilder()
+            .method("e1", 1)
+            .adjust("x1", 2)
+            .revert("r1", "x1").events;
+        expect(
+            await checkAdjustmentOn(item({ history: reverted }), "x1", ctx),
+        ).toEqual({ ok: true });
+    });
+
+    it("needs the adjustment to be the item's latest change", async () => {
+        const history = new HistoryBuilder()
+            .adjust("x1", 2)
+            .method("e2", 1).events;
+        expect(
+            await checkAdjustmentOn(item({ history }), "x1", ctx),
+        ).toMatchObject({ ok: false, notLatest: true });
+        expect(await checkAdjustmentOn(item({ history }), "e2", ctx)).toEqual({
+            ok: true,
+        });
     });
 });
 

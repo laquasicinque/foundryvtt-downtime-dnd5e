@@ -127,6 +127,7 @@
                         dropTarget = null;
                 }}
                 ondrop={isGM ? (e) => onGroupDrop(e, categoryId) : undefined}
+                ondropcapture={() => (dropTarget = null)}
             >
                 <h4>
                     {group.category?.name ??

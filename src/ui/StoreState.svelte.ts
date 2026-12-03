@@ -36,6 +36,49 @@ const JOURNAL_HOOKS = [
     "deleteJournalEntryPage",
 ] as const;
 
+/**
+ * Run `onChange` whenever a document the store is read from changes: the
+ * actor, its token, items and effects; or the world journal and its pages.
+ * Returns the unsubscribe function (use in $effect).
+ */
+export function watchStore(ref: StoreRef, onChange: () => void): () => void {
+    const hooks = ref.kind === "WORLD" ? JOURNAL_HOOKS : ACTOR_HOOKS;
+    const isRelevant =
+        ref.kind === "WORLD"
+            ? worldJournalWatch()
+            : (doc: unknown) => touchesActor(doc, ref.actorUuid);
+    const ids = hooks.map(
+        (hook) =>
+            [
+                hook,
+                onHook(hook, (doc: unknown) => {
+                    if (isRelevant(doc)) onChange();
+                }),
+            ] as const,
+    );
+    return () => {
+        for (const [hook, id] of ids) offHook(hook, id);
+    };
+}
+
+/**
+ * Relevance for the world store. Remembers the journal it last saw, so the
+ * journal's deletion, or another one taking over, still counts (afterwards
+ * the current journal is a different one, or none).
+ */
+function worldJournalWatch(): (doc: unknown) => boolean {
+    let known = getWorldJournal()?.id ?? null;
+    return (doc) => {
+        const current = getWorldJournal()?.id ?? null;
+        const relevant =
+            current !== known ||
+            (known !== null && touchesJournal(doc, known)) ||
+            (current !== null && touchesJournal(doc, current));
+        known = current;
+        return relevant;
+    };
+}
+
 export class StoreState {
     readonly ref: StoreRef;
     #version = $state(0);
@@ -66,36 +109,15 @@ export class StoreState {
         this.#version++;
     }
 
-    #isRelevant(hook: string, doc: unknown): boolean {
-        if (this.ref.kind === "WORLD") {
-            const journal = getWorldJournal();
-            if (!journal) return hook === "createJournalEntry";
-            return touchesJournal(doc, journal.id);
-        }
-        return touchesActor(doc, this.ref.actorUuid);
-    }
-
     /**
      * Subscribe to document hooks. `onChange` also runs on each relevant change
      * (e.g. to refresh another store whose requirements depend on this one).
      * Returns the unsubscribe function (use in $effect).
      */
     subscribe(onChange?: () => void): () => void {
-        const hooks = this.ref.kind === "WORLD" ? JOURNAL_HOOKS : ACTOR_HOOKS;
-        const ids = hooks.map(
-            (hook) =>
-                [
-                    hook,
-                    onHook(hook, (doc: unknown) => {
-                        if (this.#isRelevant(hook, doc)) {
-                            this.refresh();
-                            onChange?.();
-                        }
-                    }),
-                ] as const,
-        );
-        return () => {
-            for (const [hook, id] of ids) offHook(hook, id);
-        };
+        return watchStore(this.ref, () => {
+            this.refresh();
+            onChange?.();
+        });
     }
 }

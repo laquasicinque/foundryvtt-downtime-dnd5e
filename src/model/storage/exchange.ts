@@ -13,8 +13,15 @@ import {
 } from "./migrate/v1";
 import { upgradePreV1 } from "./migrate/preV1";
 import { parseCategory, parseTrackedItem } from "./normalize/item";
+import { isStorageKey } from "./normalize/fields";
 import { remapRefs } from "../rules/refs";
-import type { CategoryData, Id, TrackedItemData } from "../../types/data";
+import type {
+    CategoryData,
+    HistoryEventData,
+    Id,
+    MilestoneActionResult,
+    TrackedItemData,
+} from "../../types/data";
 import { SCHEMA_VERSION } from "./schema";
 import { localized } from "../../lib/text";
 import { isRecord } from "../../lib/values";
@@ -157,9 +164,80 @@ export interface ImportPlan {
 }
 
 /**
- * Fit imported items into a store: ids are kept unless taken (references
- * inside the imported set follow renamed ids), categories are matched by
- * name or added. Imports add; nothing in the store is replaced.
+ * Imported history without what milestones did where it was exported:
+ * documents and tracked items they created, and events they wrote on other
+ * items, aren't here, so reverting here mustn't try to undo them.
+ */
+function withoutSideEffects(item: TrackedItemData): TrackedItemData {
+    const clear = (result: MilestoneActionResult): MilestoneActionResult => ({
+        ...result,
+        createdUuids: [],
+        createdItems: [],
+        adjustedEvent: null,
+    });
+    return {
+        ...item,
+        history: item.history.map((event) => {
+            if (event.kind === "MILESTONE")
+                return { ...event, actions: event.actions.map(clear) };
+            if (event.kind === "APPROVAL")
+                return { ...event, result: clear(event.result) };
+            return event;
+        }),
+    };
+}
+
+/**
+ * Event ids become keys in update paths: ones from a file that aren't plain
+ * get new ids, and the item's references to them follow.
+ */
+function withPlainEventIds(
+    item: TrackedItemData,
+    randomId: () => string,
+): TrackedItemData {
+    const ids = new Set(item.history.map((event) => event.id));
+    const renamed = new Map<Id, Id>();
+    for (const id of ids) {
+        if (isStorageKey(id)) continue;
+        let next = randomId();
+        while (ids.has(next)) next = randomId();
+        ids.add(next);
+        renamed.set(id, next);
+    }
+    if (renamed.size === 0) return item;
+    const ref = (id: Id) => renamed.get(id) ?? id;
+    return {
+        ...item,
+        history: item.history.map((original): HistoryEventData => {
+            const event = { ...original, id: ref(original.id) };
+            switch (event.kind) {
+                case "MILESTONE":
+                    return { ...event, causeEventId: ref(event.causeEventId) };
+                case "APPROVAL":
+                    return {
+                        ...event,
+                        milestoneEventId: ref(event.milestoneEventId),
+                    };
+                case "REVERT":
+                    return {
+                        ...event,
+                        targetEventId: ref(event.targetEventId),
+                        revertedMilestoneEventIds:
+                            event.revertedMilestoneEventIds.map(ref),
+                    };
+                default:
+                    return event;
+            }
+        }),
+    };
+}
+
+/**
+ * Fit imported items into a store: ids are kept unless taken or unusable as
+ * storage keys (references inside the imported set follow renamed ids),
+ * categories are matched by name or added. History keeps what happened but
+ * not links to what milestones created or changed in the exporting world.
+ * Imports add; nothing in the store is replaced.
  */
 export function planImport(
     imported: Pick<ImportedData, "items" | "categories">,
@@ -171,7 +249,8 @@ export function planImport(
     const idMap = new Map<Id, Id>();
     for (const item of imported.items) {
         let id = item.id;
-        while (taken.has(id)) id = randomId();
+        // Ids become keys in update paths, so ones from a file must be plain.
+        while (taken.has(id) || !isStorageKey(id)) id = randomId();
         taken.add(id);
         if (id !== item.id) idMap.set(item.id, id);
     }
@@ -192,7 +271,10 @@ export function planImport(
     }
 
     const create = imported.items.map((item) => ({
-        ...remapRefs(item, idMap),
+        ...withPlainEventIds(
+            withoutSideEffects(remapRefs(item, idMap)),
+            randomId,
+        ),
         id: idMap.get(item.id) ?? item.id,
         categoryId: item.categoryId
             ? (categoryMap.get(item.categoryId) ?? null)

@@ -178,6 +178,35 @@ const parseTemplate: TemplateParser = (raw, path, ctx): TrackedItemTemplate => {
     return body;
 };
 
+/** Items whose history order was repaired on read (see `historyNeedsRewrite`). */
+const renumberedItems = new WeakSet<TrackedItemData>();
+
+/**
+ * Whether this parsed item's events were renumbered on read. Stores write
+ * every event of such an item on its next save, so the repaired order sticks
+ * (otherwise events appended later would sort before ones missing a seq).
+ */
+export function historyNeedsRewrite(item: TrackedItemData): boolean {
+    return renumberedItems.has(item);
+}
+
+/**
+ * Drops records set aside on this read that the stored quarantine already
+ * holds: it's saved when an edit rewrites a list, while broken entries of
+ * other lists (and history) stay where they are and are set aside again.
+ */
+function withoutRepeats(
+    quarantine: QuarantinedRecord[],
+    storedCount: number,
+): QuarantinedRecord[] {
+    const key = (record: QuarantinedRecord) =>
+        `${record.path}\u0000${JSON.stringify(record.raw) ?? ""}`;
+    const stored = new Set(quarantine.slice(0, storedCount).map(key));
+    return quarantine.filter(
+        (record, i) => i < storedCount || !stored.has(key(record)),
+    );
+}
+
 /**
  * Parse a stored V3 tracked item. Never throws for bad data:
  * minor problems are repaired, broken records are quarantined into
@@ -215,20 +244,26 @@ export function parseTrackedItem(
 
     try {
         const quarantine = parseExistingQuarantine(raw, "", ctx);
+        const storedCount = quarantine.length;
         const itemId = id(raw, "id", "", ctx);
         const body = parseBody(raw, "", ctx, quarantine);
-        const history = parseHistory(raw.history, "history", ctx, quarantine);
-        return {
-            value: {
-                schemaVersion: SCHEMA_VERSION,
-                id: itemId,
-                ...body,
-                history,
-                quarantine,
-            },
-            issues: ctx.issues,
-            raw,
+        let renumbered = false;
+        const history = parseHistory(
+            raw.history,
+            "history",
+            ctx,
+            quarantine,
+            () => (renumbered = true),
+        );
+        const value: TrackedItemData = {
+            schemaVersion: SCHEMA_VERSION,
+            id: itemId,
+            ...body,
+            history,
+            quarantine: withoutRepeats(quarantine, storedCount),
         };
+        if (renumbered) renumberedItems.add(value);
+        return { value, issues: ctx.issues, raw };
     } catch (error) {
         // Record parsers quarantine their own failures; anything reaching here is item-level.
         if (error instanceof InvalidRecord)

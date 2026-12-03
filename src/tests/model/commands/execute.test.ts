@@ -16,7 +16,7 @@ import type {
     StoreRef,
     TrackedItemData,
 } from "../../../types/data";
-import { WORLD_STORE } from "../../../model/storage/stores";
+import { storeKey, WORLD_STORE } from "../../../model/storage/stores";
 import { executeCommand } from "../../../model/commands/execute";
 import type {
     ClientRoll,
@@ -309,6 +309,46 @@ describe("milestones", () => {
         ]);
         expect(env.calls.map((c) => c.kind)).toEqual(["grantItem"]);
         expect(deriveState(get()).completed).toBe(true);
+    });
+
+    it("records the milestone and undo macros as they were when it fired", async () => {
+        const macro = milestone({
+            at: 1,
+            label: "Trusted",
+            actions: [
+                {
+                    id: "m",
+                    kind: "MACRO",
+                    macroUuid: "Macro.a",
+                    undoMacroUuid: "Macro.a-undo",
+                },
+            ],
+        });
+        const { exec, get } = setup([
+            item({ methods: [skillMethod()], milestones: [macro] }),
+        ]);
+        await exec(use());
+        const fired = get().history[1] as MilestoneEventData;
+        expect(fired.milestone).toEqual({
+            label: "Trusted",
+            at: 1,
+            revertWithCause: true,
+        });
+        expect(fired.actions[0]!.undoMacroUuid).toBe("Macro.a-undo");
+    });
+
+    it("defers actions beyond the item when no GM is online, even with AUTO approval", async () => {
+        const { exec, get, env } = setup([
+            item({ methods: [skillMethod()], milestones: [grant()] }),
+        ]);
+        env.withoutGM = true;
+        await exec(use());
+        const fired = get().history[1] as MilestoneEventData;
+        expect(fired.actions.map((a) => a.status)).toEqual([
+            "APPLIED",
+            "PENDING_APPROVAL",
+        ]);
+        expect(env.calls).toEqual([]);
     });
 
     it("defers gated actions for players when approval is GM, then applies on approval", async () => {
@@ -973,6 +1013,25 @@ describe("TRANSFER", () => {
         expect(
             backend.stores.get("actor:Actor.bob")!.items.map((i) => i.id),
         ).toEqual(["a", "b"]);
+    });
+
+    it("writes the destination before removing from the source", async () => {
+        const { exec, backend } = setup(linked(), aliceStore, [[bobStore, []]]);
+        await exec(
+            {
+                type: "TRANSFER",
+                store: aliceStore,
+                dest: bobStore,
+                mode: "MOVE",
+                itemIds: ["a"],
+                choices: {},
+            },
+            gmUser,
+        );
+        expect(backend.commits.map((c) => storeKey(c.store))).toEqual([
+            "actor:Actor.bob",
+            "actor:Actor.alice",
+        ]);
     });
 
     it("copies to the world, keeping the source", async () => {

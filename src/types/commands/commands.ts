@@ -80,6 +80,11 @@ export interface RevertLatestCommand {
     type: "REVERT_LATEST";
     store: StoreRef;
     itemId: Id;
+    /**
+     * The event the GM saw as the latest (e.g. in a confirmation dialog).
+     * The revert is refused if something newer came in meanwhile.
+     */
+    expectedEventId?: Id;
 }
 
 /** GM: approve or reject a milestone action waiting for approval. */
@@ -122,7 +127,11 @@ export interface SetStateCommand {
     note?: string | null;
 }
 
-/** GM: create a tracked item from (partial) data. */
+/**
+ * GM: create a tracked item from (partial) data. `data.id` is kept if it's
+ * free; with a `commandId`, a taken one means this command already created
+ * that item, so nothing is created.
+ */
 export interface CreateItemCommand {
     type: "CREATE_ITEM";
     store: StoreRef;
@@ -191,20 +200,33 @@ export interface TransferCommand {
     choices: TransferChoices;
 }
 
-export type Command =
-    | UseMethodCommand
-    | AdjustCommand
-    | SetCommand
-    | RevertLatestCommand
-    | ResolveApprovalCommand
-    | SetDismissedCommand
-    | SetNoteCommand
-    | SetStateCommand
-    | CreateItemCommand
-    | UpdateItemCommand
-    | DeleteItemCommand
-    | ReorderItemsCommand
-    | SetCategoriesCommand
-    | MoveMethodCommand
-    | ImportItemsCommand
-    | TransferCommand;
+/** Sent along with every command. */
+export interface CommandMeta {
+    /**
+     * The sender's id for this command (letters and digits, 10–64). A
+     * command whose id was already applied to its item isn't applied again,
+     * and ids for anything it creates are derived from it, so a command
+     * delivered twice (e.g. to a GM with two open clients) has one effect.
+     */
+    commandId?: string;
+}
+
+export type Command = CommandMeta &
+    (
+        | UseMethodCommand
+        | AdjustCommand
+        | SetCommand
+        | RevertLatestCommand
+        | ResolveApprovalCommand
+        | SetDismissedCommand
+        | SetNoteCommand
+        | SetStateCommand
+        | CreateItemCommand
+        | UpdateItemCommand
+        | DeleteItemCommand
+        | ReorderItemsCommand
+        | SetCategoriesCommand
+        | MoveMethodCommand
+        | ImportItemsCommand
+        | TransferCommand
+    );

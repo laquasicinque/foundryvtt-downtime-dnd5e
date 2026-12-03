@@ -11,8 +11,14 @@ import {
     placeInOrder,
 } from "../model/authoring/editing";
 import type { RevertBlocker, RevertPlan } from "../types/revert";
-import type { CategoryData, StoreRef, TrackedItemData } from "../types/data";
+import type {
+    CategoryData,
+    Id,
+    StoreRef,
+    TrackedItemData,
+} from "../types/data";
 import type { I18nKey } from "../types/i18n";
+import type { TransferPlacement } from "../types/transfer";
 import { storeKey } from "../model/storage/stores";
 import { getTrackedItem, getTrackedItems, v3Api } from "../runtime/api";
 import { confirm } from "../foundry/dialogs";
@@ -97,12 +103,21 @@ export function blockerReasons(item: TrackedItem, plan: RevertPlan): string[] {
     return [...new Set(lines)];
 }
 
-export async function revertLatest(item: TrackedItem) {
+/**
+ * Confirm and revert the item's latest change. `expectedEventId`: the change
+ * the user clicked on (a history row, a chat card); refused if it's no
+ * longer the latest. The GM checks again that the confirmed one still is.
+ */
+export async function revertLatest(item: TrackedItem, expectedEventId?: Id) {
     const plan = await item.planRevert();
     if (!plan) {
         notifyInfo(
             localize("downtime-dnd5e.Revert.Nothing", { item: item.name }),
         );
+        return;
+    }
+    if (expectedEventId !== undefined && plan.target.id !== expectedEventId) {
+        notifyWarn(localize("downtime-dnd5e.Error.RevertTargetChanged"));
         return;
     }
     if (plan.blockers.length > 0) {
@@ -141,7 +156,10 @@ export async function revertLatest(item: TrackedItem) {
                   )}</p>`
                 : ""),
     );
-    if (ok) await guarded(item.name, () => item.revertLatest());
+    if (ok)
+        await guarded(item.name, () =>
+            item.revertLatest({ expectedEventId: plan.target.id }),
+        );
 }
 
 export async function deleteTrackedItem(item: TrackedItem) {
@@ -179,16 +197,33 @@ export async function duplicateTrackedItem(
 
 /** GM: put `item` just before `beforeId` (null: at the end) in its store's order. */
 async function placeTrackedItem(item: TrackedItem, beforeId: string | null) {
-    const order = (await getTrackedItems(item.store)).map((i) => i.id);
-    const next = placeInOrder(order, item.id, beforeId);
+    await placeInStore(item.store, item.id, beforeId, item.name);
+}
+
+/**
+ * GM: put item `itemId` just before `beforeId` (null: at the end) in the
+ * store's order; `name` labels a failure.
+ */
+export async function placeInStore(
+    store: StoreRef,
+    itemId: Id,
+    beforeId: Id | null,
+    name: string,
+) {
+    const order = (await getTrackedItems(store)).map((i) => i.id);
+    const next = placeInOrder(order, itemId, beforeId);
     if (next.join() !== order.join())
-        await guarded(item.name, () => v3Api.reorderItems(item.store, next));
+        await guarded(name, () => v3Api.reorderItems(store, next));
 }
 
 /** GM: open the move dialog (choices about links and categories before anything changes). */
 export async function openMoveDialog(
     item: TrackedItem,
-    options: { dest?: StoreRef; mode?: "MOVE" | "COPY" } = {},
+    options: {
+        dest?: StoreRef;
+        mode?: "MOVE" | "COPY";
+        placement?: TransferPlacement;
+    } = {},
 ) {
     const { openTransfer } = await import("./transfer/TransferApp");
     openTransfer(item, options);
@@ -210,7 +245,11 @@ export async function dropTrackedItem(
     const item = await getTrackedItem(payload.store, payload.itemId);
     if (!item) return;
     if (storeKey(payload.store) !== storeKey(dest)) {
-        await openMoveDialog(item, { dest, mode: copy ? "COPY" : "MOVE" });
+        await openMoveDialog(item, {
+            dest,
+            mode: copy ? "COPY" : "MOVE",
+            placement: { categoryId, beforeId },
+        });
         return;
     }
     if (copy) {
@@ -260,11 +299,17 @@ export async function createTrackedItem(
     openNewTrackedItemEditor(store, categoryId);
 }
 
+/** Save a store's categories; false (after a warning) if that failed. */
 export async function saveCategories(
     store: StoreRef,
     categories: CategoryData[],
-) {
-    await guarded(localize("downtime-dnd5e.Category.Title"), () =>
-        v3Api.setCategories(store, categories),
+): Promise<boolean> {
+    const saved = await guarded(
+        localize("downtime-dnd5e.Category.Title"),
+        async () => {
+            await v3Api.setCategories(store, categories);
+            return true;
+        },
     );
+    return saved === true;
 }

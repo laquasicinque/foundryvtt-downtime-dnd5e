@@ -27,6 +27,7 @@ import type {
 } from "../../types/data";
 import type { I18nKey, Translate } from "../../types/i18n";
 import { resolveText } from "../../lib/text";
+import { isOneOf } from "../../lib/guards";
 
 /** What an action did, as shown on cards and in history. */
 export const ACTION_LABELS: Record<MilestoneActionKind, I18nKey> = {
@@ -142,7 +143,7 @@ export function rolledWith(
     const parts = [rolled.toolItemName ?? null, rolled.activityName ?? null]
         .filter((p): p is string => !!p && p !== event.method.name)
         .filter((p, i, all) => all.indexOf(p) === i);
-    if (rolled.kind === "SAVE" || rolled.kind === "CUSTOM")
+    if (isOneOf(rolled, "kind", ["SAVE", "CUSTOM"]))
         parts.push(labels.rolled(rolled));
     return parts.length ? `${parts.join(" · ")}` : null;
 }
@@ -304,7 +305,11 @@ export function approvalCandidates(
                 stats: null,
             }));
         case "CONTRIBUTORS": {
-            const before = item.history.filter((e) => e.seq < event.seq);
+            // As of the firing: up to and including the cause, so every
+            // firing from one change offers the same contributors.
+            const cause = item.history.find((e) => e.id === event.causeEventId);
+            const windowEnd = cause ? cause.seq + 1 : event.seq;
+            const before = item.history.filter((e) => e.seq < windowEnd);
             const afterSeq =
                 recipient.filter.window === "SINCE_LAST_FIRE"
                     ? (lastFireSeq(before, milestone.id) ?? undefined)
@@ -318,7 +323,7 @@ export function approvalCandidates(
                     item,
                     milestone.id,
                     recipient.filter,
-                    event.seq,
+                    windowEnd,
                 ).map((c) => c.key),
             );
             return Object.values(all)

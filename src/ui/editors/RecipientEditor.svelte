@@ -10,6 +10,7 @@
     } from "../../types/data";
     import { documentSummarySync } from "../../foundry/documents";
     import UuidDrop from "./UuidDrop.svelte";
+    import { isOneOf } from "../../lib/guards";
 
     type Props = {
         recipient: Recipient;
@@ -26,7 +27,7 @@
 
     function setSelection(selection: RecipientSelection) {
         const current = snapshot();
-        if (current.type === "ACTOR" || current.type === "CONTRIBUTORS")
+        if (isOneOf(current, "type", ["ACTOR", "CONTRIBUTORS"]))
             onchange({ ...current, selection });
     }
 </script>
@@ -69,7 +70,8 @@
     {#if recipient.type === "ACTOR"}
         {@const actors = recipient}
         <div class="list">
-            {#each actors.actorUuids as uuid, index (uuid)}
+            <!-- Keyed by position: stored data can list an actor twice. -->
+            {#each actors.actorUuids as uuid, index (index)}
                 <span class="chip">
                     {actorName(uuid)}
                     <button
@@ -105,6 +107,10 @@
         />
     {:else if recipient.type === "CONTRIBUTORS"}
         {@const contributors = recipient}
+        <!-- Ids of methods that no longer exist: they only match past uses. -->
+        {@const removed = contributors.filter.methodIds.filter(
+            (id) => !methods.some((m) => m.id === id),
+        )}
         <div class="row">
             <label
                 >{localize("downtime-dnd5e.RecipientEditor.Counting")}
@@ -171,7 +177,7 @@
                 />
             </label>
         </div>
-        {#if methods.length > 1}
+        {#if methods.length > 1 || removed.length}
             <div class="list">
                 <span class="hint"
                     >{localize("downtime-dnd5e.RecipientEditor.OnlyVia")}</span
@@ -202,6 +208,30 @@
                         {method.name}
                     </label>
                 {/each}
+                {#each removed as id, ri (ri)}
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            checked
+                            onchange={() =>
+                                onchange({
+                                    ...contributors,
+                                    filter: {
+                                        ...contributors.filter,
+                                        methodIds:
+                                            contributors.filter.methodIds.filter(
+                                                (m) => m !== id,
+                                            ),
+                                    },
+                                })}
+                        />
+                        <span class="removed"
+                            >{localize(
+                                "downtime-dnd5e.RecipientEditor.RemovedMethod",
+                            )}</span
+                        >
+                    </label>
+                {/each}
                 <span class="hint"
                     >{localize(
                         "downtime-dnd5e.RecipientEditor.NoneTickedAnyMethod",
@@ -211,7 +241,7 @@
         {/if}
     {/if}
 
-    {#if recipient.type === "ACTOR" || recipient.type === "CONTRIBUTORS"}
+    {#if isOneOf(recipient, "type", ["ACTOR", "CONTRIBUTORS"])}
         <label class="check">
             <input
                 type="checkbox"
@@ -272,5 +302,8 @@
     .hint {
         font-size: 0.75rem;
         opacity: 0.7;
+    }
+    .removed {
+        color: var(--color-level-warning, #c80);
     }
 </style>

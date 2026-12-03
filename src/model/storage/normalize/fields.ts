@@ -252,6 +252,18 @@ export function oneOf<const T extends string>(
     return fallback;
 }
 
+/**
+ * Whether an id is safe as a key in Foundry update data. Item and event ids
+ * become path segments (`items.<id>`, `history.<id>`), where a "." nests and
+ * a "-=" / "==" prefix deletes or replaces, so ids from files are checked.
+ */
+export function isStorageKey(id: string): boolean {
+    return /^[A-Za-z0-9_-]{1,64}$/.test(id) && !RESERVED_KEYS.has(id);
+}
+
+/** Path segments Foundry's setProperty and expandObject skip, so writes to them are lost. */
+const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /** Id field. Missing ids are generated (repaired). */
 export function id(
     o: Raw,

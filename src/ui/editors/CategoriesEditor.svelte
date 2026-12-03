@@ -38,11 +38,12 @@
         event.preventDefault();
         saving = true;
         try {
-            await saveCategories(
+            // Stay open on failure so the edits aren't lost (the warning says why).
+            const saved = await saveCategories(
                 store,
                 $state.snapshot(draft) as CategoryData[],
             );
-            await sheet.close();
+            if (saved) await sheet.close();
         } finally {
             saving = false;
         }
