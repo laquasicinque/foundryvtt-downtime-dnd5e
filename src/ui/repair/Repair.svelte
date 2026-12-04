@@ -7,11 +7,13 @@
     import { copyToClipboard, escapeHTML as escape } from "../../foundry/utils";
     import { notifyError, notifyInfo } from "../../foundry/notifications";
     import {
+        convertAgain,
         deleteRawTrackedItem,
         diagnoseAll,
         discardQuarantine,
         restoreFromV1,
         saveRepairs,
+        startWorldEmpty,
         type StoreDiagnosis,
     } from "../../runtime/repair";
     import { confirm } from "../../foundry/dialogs";
@@ -21,8 +23,16 @@
     let showClean = $state(false);
 
     const problems = (d: StoreDiagnosis) =>
-        d.broken.length + d.quarantined.length + d.repaired.length;
-    const shown = $derived(stores.filter((d) => showClean || problems(d) > 0));
+        d.broken.length +
+        d.quarantined.length +
+        d.repaired.length +
+        d.unconverted.length;
+    // Stores not converted yet are always shown: they need a way out.
+    const shown = $derived(
+        stores.filter(
+            (d) => showClean || problems(d) > 0 || d.awaitsConversion,
+        ),
+    );
 
     async function run(fn: () => Promise<unknown>) {
         busy = true;
@@ -53,6 +63,14 @@
         if (ok) await run(() => restoreFromV1(d.store));
     }
 
+    async function startEmpty() {
+        const ok = await confirm(
+            localize("downtime-dnd5e.Repair.StartEmpty"),
+            `<p>${localize("downtime-dnd5e.Repair.StartEmptyConfirm")}</p>`,
+        );
+        if (ok) await run(() => startWorldEmpty());
+    }
+
     async function deleteBroken(
         d: StoreDiagnosis,
         b: StoreDiagnosis["broken"][number],
@@ -61,7 +79,7 @@
             localize("downtime-dnd5e.Repair.DeleteBrokenTitle"),
             `<p>${localize("downtime-dnd5e.Repair.DeleteBrokenConfirm")}</p>`,
         );
-        if (ok) await run(() => deleteRawTrackedItem(d.store, b.key, b.index));
+        if (ok) await run(() => deleteRawTrackedItem(d.store, b.key, b.pageId));
     }
 
     async function discard(
@@ -122,7 +140,61 @@
                         )}</button
                     >
                 {/if}
+                {#if d.awaitsConversion}
+                    <button
+                        type="button"
+                        disabled={busy}
+                        title={localize(
+                            "downtime-dnd5e.Repair.ConvertAgainHint",
+                        )}
+                        onclick={() => run(() => convertAgain())}
+                        ><i class="fas fa-arrows-rotate"></i>
+                        {localize("downtime-dnd5e.Repair.ConvertAgain")}</button
+                    >
+                    {#if d.store.kind === "WORLD"}
+                        <button
+                            type="button"
+                            disabled={busy}
+                            title={localize(
+                                "downtime-dnd5e.Repair.StartEmptyHint",
+                            )}
+                            onclick={() => startEmpty()}
+                            ><i class="fas fa-file"></i>
+                            {localize(
+                                "downtime-dnd5e.Repair.StartEmpty",
+                            )}</button
+                        >
+                    {/if}
+                {/if}
             </header>
+
+            {#if d.awaitsConversion && d.store.kind === "WORLD"}
+                <p class="hint">
+                    {localize("downtime-dnd5e.Repair.WorldNotConverted")}
+                </p>
+            {/if}
+
+            {#if d.hasV3 && d.unconverted.length > 0}
+                <p class="hint">
+                    {localize("downtime-dnd5e.Repair.LeftOutHint")}
+                </p>
+            {/if}
+
+            {#each d.unconverted as u, i (i)}
+                <div class="row broken">
+                    <span>
+                        <i class="fas fa-circle-xmark"></i>
+                        {@html localize("downtime-dnd5e.Repair.LeftOut", {
+                            item: `<strong>${escape(u.name)}</strong>`,
+                            reasons: escape(u.reasons.join("; ")),
+                        })}
+                    </span>
+                    <button type="button" onclick={() => copy(u.raw)}
+                        ><i class="fas fa-copy"></i>
+                        {localize("downtime-dnd5e.Repair.Copy")}</button
+                    >
+                </div>
+            {/each}
 
             {#each d.broken as b (b.index)}
                 <div class="row broken">

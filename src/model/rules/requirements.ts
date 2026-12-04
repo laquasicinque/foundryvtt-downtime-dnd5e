@@ -330,11 +330,18 @@ export function requirementProblems(
                 block("downtime-dnd5e.Requirement.Problem.ChooseMilestone");
             else if (refs) {
                 const target = resolveRef(test.ref, refs);
+                // Only this item's own milestones can be fixed in the same
+                // editor; another item's missing one just never counts as reached.
                 if (
                     target &&
                     !target.milestones.some((m) => m.id === test.milestoneId)
                 )
-                    block("downtime-dnd5e.Requirement.Problem.MilestoneGone");
+                    problems.push({
+                        message: t(
+                            "downtime-dnd5e.Requirement.Problem.MilestoneGone",
+                        ),
+                        blocking: target.id === refs.self.id,
+                    });
             }
             break;
         }

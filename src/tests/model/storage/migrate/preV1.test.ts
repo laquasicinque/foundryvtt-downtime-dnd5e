@@ -49,4 +49,13 @@ describe("upgradePreV1", () => {
         expect((result.changes as { id: string }[])[0]!.id).toBe("id2");
         expect(raw).not.toHaveProperty("id"); // the input isn't modified
     });
+
+    it("leaves log entries that aren't objects for the migration to set aside", () => {
+        const result = up({
+            name: "Old",
+            progressionStyle: "simple",
+            changes: [null, 3, {}],
+        }) as Record<string, unknown>;
+        expect(result.changes).toEqual([null, 3, { id: "id2" }]);
+    });
 });

@@ -19,6 +19,9 @@ declare namespace Downtime {
             html: HTMLElement,
         ) => void;
         closeActorSheetV2: (sheet: object) => void;
+        /** Another user connected or disconnected. */
+        userConnected: (user: unknown, connected: boolean) => void;
+        updateUser: DocumentHook;
 
         createActor: DocumentHook;
         updateActor: DocumentHook;
@@ -49,8 +52,11 @@ declare namespace Downtime {
         "tidy5e-sheet.ready": (api: Tidy5e.Api) => void;
         "dnd5e.postRollConfiguration": (
             rolls: unknown[],
-            /** `subject`: the actor, activity or item the roll is for. */
-            config: { subject?: unknown },
+            /**
+             * `subject`: the actor, activity or item the roll is for;
+             * `downtimeDnd5eRoll`: the `RollMarker` we passed, if any.
+             */
+            config: { subject?: unknown; downtimeDnd5eRoll?: unknown },
             dialog: unknown,
             message: import("./rolls").RollMessageConfig,
         ) => void;

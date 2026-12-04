@@ -33,6 +33,9 @@ import type {
 
 const names = contributorNames;
 
+/** The HTML last written to each card's live part. */
+const lastLive = new WeakMap<HTMLElement, string>();
+
 async function cardFor(ref: ChatCardRef): Promise<MethodCard | null> {
     const item = await getTrackedItem(ref.store, ref.itemId);
     return item
@@ -195,12 +198,18 @@ export class CombinedCardPresenter implements ChatPresenter {
         if (!live) return;
         const card = await cardFor(ref);
         const html = liveHtml(card);
-        if (live.innerHTML !== html) live.innerHTML = html;
+        // Unchanged content leaves the DOM alone. Compared with what was last
+        // written: the browser's serialisation of it can differ (entities).
+        if ((lastLive.get(live) ?? live.innerHTML) !== html)
+            live.innerHTML = html;
+        lastLive.set(live, html);
         // Outside the live part (it sits above the roll), but in the viewer's language too.
         const rolledWith = element.querySelector<HTMLElement>(
             ".downtime-dnd5e-card .dt-rolled-with",
         );
-        if (rolledWith) rolledWith.textContent = card?.rolledWith ?? "";
+        const rolledText = card?.rolledWith ?? "";
+        if (rolledWith && rolledWith.textContent !== rolledText)
+            rolledWith.textContent = rolledText;
         element
             .querySelector(".downtime-dnd5e-card")
             ?.classList.toggle("is-reverted", !!card?.reverted);

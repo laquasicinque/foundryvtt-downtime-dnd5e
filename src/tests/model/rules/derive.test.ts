@@ -4,8 +4,9 @@ import {
     effectiveEvents,
     nextSeq,
 } from "../../../model/rules/derive";
-import { item } from "../../helpers/fixtures";
+import { alice, gm, item } from "../../helpers/fixtures";
 import { HistoryBuilder } from "../../helpers/HistoryBuilder";
+import type { HistoryEventData } from "../../../types/data";
 
 describe("deriveState", () => {
     it("starts at zero with no history", () => {
@@ -16,6 +17,47 @@ describe("deriveState", () => {
             completed: false,
             locked: false,
         });
+    });
+
+    it("folds an edit's SET as a clamp into its bounds, so a change before it can be reverted past it", () => {
+        const progress = { target: 10, min: 0, max: 20 };
+        // 6, then 15, clamped to 10 by an edit that lowered the maximum.
+        const builder = () =>
+            new HistoryBuilder(progress)
+                .method("e1", 6)
+                .method("e2", 9)
+                .set("e3", 10);
+        const asEdit = (
+            history: HistoryEventData[],
+            bounds?: { min: number | null; max: number | null },
+        ) =>
+            history.map((e) =>
+                e.kind === "SET"
+                    ? {
+                          ...e,
+                          reason: "BOUNDS" as const,
+                          ...(bounds && { bounds }),
+                      }
+                    : e,
+            );
+        const state = (history: HistoryEventData[]) =>
+            deriveState(item({ history, progress }));
+
+        const edited = asEdit(builder().events, { min: 0, max: 10 });
+        expect(state(edited)).toMatchObject({ value: 10, rawValue: 10 });
+        const reverted = asEdit(builder().revert("r1", "e2").events, {
+            min: 0,
+            max: 10,
+        });
+        expect(state(reverted)).toMatchObject({
+            value: 6,
+            rawValue: 6,
+            peak: 6,
+        });
+        // Older data without bounds: the SET's value.
+        expect(state(asEdit(builder().revert("r1", "e2").events)).value).toBe(
+            10,
+        );
     });
 
     it("folds applied deltas and SET values in seq order", () => {
@@ -190,6 +232,159 @@ describe("peak", () => {
             .method("e2", 8)
             .revert("r1", "e2", []).events;
         expect(deriveState(item({ history, progress: open })).peak).toBe(4);
+    });
+
+    it("doesn't restart for an owner's SET, or a clamp into changed bounds", () => {
+        const byOwner = new HistoryBuilder(open)
+            .method("e1", 16)
+            .set("e2", 2, alice).events;
+        expect(
+            deriveState(item({ history: byOwner, progress: open })).peak,
+        ).toBe(16);
+        const clamped = new HistoryBuilder(open)
+            .method("e1", 16)
+            .set("e2", 8)
+            .events.map((e) =>
+                e.kind === "SET" ? { ...e, reason: "BOUNDS" as const } : e,
+            );
+        expect(
+            deriveState(item({ history: clamped, progress: open })).peak,
+        ).toBe(16);
+    });
+});
+
+describe("paidThrough", () => {
+    const open = { target: null, min: null, max: null };
+    const firing = (history: HistoryEventData[], batchAt: number) =>
+        history.map((e) => (e.kind === "MILESTONE" ? { ...e, batchAt } : e));
+
+    it("keeps a batch paid while its firing stands, even with the cause reverted", () => {
+        const history = firing(
+            new HistoryBuilder(open)
+                .method("e1", 8)
+                .milestone("ms-e1", "batch", "e1", [])
+                .revert("r1", "e1", []).events,
+            8,
+        );
+        expect(deriveState(item({ history, progress: open }))).toMatchObject({
+            value: 0,
+            peak: 0,
+            paidThrough: { batch: 8 },
+        });
+    });
+
+    it("drops a firing reverted with its cause, and restarts with the count", () => {
+        const reverted = firing(
+            new HistoryBuilder(open)
+                .method("e1", 8)
+                .milestone("ms-e1", "batch", "e1", [])
+                .revert("r1", "e1", ["ms-e1"]).events,
+            8,
+        );
+        expect(
+            deriveState(item({ history: reverted, progress: open }))
+                .paidThrough,
+        ).toEqual({});
+        const reset = firing(
+            new HistoryBuilder(open)
+                .method("e1", 8)
+                .milestone("ms-e1", "batch", "e1", [])
+                .set("e2", 0).events,
+            8,
+        );
+        expect(
+            deriveState(item({ history: reset, progress: open })).paidThrough,
+        ).toEqual({});
+    });
+});
+
+describe("changes made outside the current bounds", () => {
+    const base = (id: string, seq: number) => ({
+        id,
+        seq,
+        timestamp: null,
+        contributor: gm,
+        dismissed: false,
+        note: null,
+    });
+
+    it("land where the event says (worked out from the value shown)", () => {
+        // 15, clamped to a new maximum of 10, the clamp reverted: 15 shows as 10.
+        const history: HistoryEventData[] = [
+            ...new HistoryBuilder({ target: null, min: 0, max: null })
+                .method("e1", 15)
+                .set("s1", 10)
+                .revert("r1", "s1").events,
+            {
+                ...base("e2", 3),
+                kind: "ADJUST",
+                progress: { requested: -3, applied: -3, before: 10, after: 7 },
+            },
+        ];
+        const progress = { target: 10, min: 0, max: 10 };
+        const before = deriveState(
+            item({ history: history.slice(0, 3), progress }),
+        );
+        expect(before).toMatchObject({ value: 10, rawValue: 15 });
+        expect(deriveState(item({ history, progress }))).toMatchObject({
+            value: 7,
+            rawValue: 7,
+        });
+    });
+
+    it("still adds up LEGACY (v1) entries, whose snapshots may not chain", () => {
+        const legacy = (id: string, seq: number, applied: number) => ({
+            ...base(id, seq),
+            kind: "LEGACY" as const,
+            actionName: "",
+            methodId: null,
+            progress: {
+                requested: applied,
+                applied,
+                before: 0,
+                after: applied,
+            },
+        });
+        const history: HistoryEventData[] = [
+            legacy("l1", 0, 3),
+            legacy("l2", 1, 4),
+        ];
+        expect(deriveState(item({ history })).value).toBe(7);
+    });
+
+    it("adds up changes read from data without `after` (relative), and lands on the others", () => {
+        const adjust = (
+            id: string,
+            seq: number,
+            applied: number,
+            anchored: { before: number; after: number } | null,
+        ): HistoryEventData => ({
+            ...base(id, seq),
+            kind: "ADJUST",
+            progress: anchored
+                ? { requested: applied, applied, ...anchored }
+                : {
+                      requested: applied,
+                      applied,
+                      before: 0,
+                      after: applied,
+                      relative: true,
+                  },
+        });
+        const history = [
+            adjust("a1", 0, 3, null),
+            adjust("a2", 1, 2, null),
+            adjust("a3", 2, 1, { before: 5, after: 6 }),
+            adjust("a4", 3, -2, null),
+        ];
+        const progress = { target: null, min: 0, max: null };
+        expect(
+            deriveState(item({ history: history.slice(0, 2), progress })).value,
+        ).toBe(5);
+        expect(deriveState(item({ history, progress }))).toMatchObject({
+            value: 4,
+            peak: 6,
+        });
     });
 });
 

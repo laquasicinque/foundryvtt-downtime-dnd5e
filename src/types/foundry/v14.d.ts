@@ -151,6 +151,12 @@ declare namespace Foundry.v14 {
     }
 
     interface Macro extends Document {
+        /** Its stored data: `author` is the id of the user who made it (who always owns it; never changes). */
+        readonly _source: { readonly author?: string | null };
+        /** User id (or "default") → ownership level. Compendium content goes by its pack's role levels instead. */
+        readonly ownership: Readonly<Record<string, number | undefined>>;
+        /** Its script (or chat text). */
+        readonly command: string;
         /** Resolves to what the macro's script returns. */
         execute(scope?: Record<string, unknown>): Promise<unknown>;
     }
@@ -334,6 +340,7 @@ declare namespace Foundry.v14 {
                 view: ProseMirrorEditorView,
                 previous: ProseMirrorEditorState,
             ): void;
+            destroy?(): void;
         };
     }
 
@@ -441,6 +448,8 @@ declare namespace Foundry.v14 {
             readonly dom: {
                 /** A document fragment as an HTML string. */
                 serializeString(content: unknown): string;
+                /** HTML parsed into a document, as the editor would. */
+                parseString(html: string): ProseMirrorNode;
             };
         };
         readonly documents: {
@@ -480,7 +489,13 @@ declare namespace Foundry.v14 {
                          */
                         enrichHTML(
                             content: string,
-                            options?: { secrets?: boolean },
+                            options?: {
+                                secrets?: boolean;
+                                /** Relative content links (`@UUID[.Item.x]`) resolve from it. */
+                                relativeTo?: Document;
+                                /** `@` references in inline rolls. */
+                                rollData?: Record<string, unknown>;
+                            },
                         ): Promise<string>;
                     };
                 };

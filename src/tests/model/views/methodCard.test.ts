@@ -3,6 +3,7 @@ import { t } from "../../helpers/i18n";
 import {
     approvalCandidates,
     buildMethodCard,
+    describeHeldAction,
 } from "../../../model/views/methodCard";
 import {
     alice,
@@ -402,5 +403,75 @@ describe("approvalCandidates", () => {
                     c.eligible,
                 ]),
             ).toEqual([["Actor.alice", true]]);
+    });
+});
+
+describe("describeHeldAction", () => {
+    const ALICE = "Actor.alice";
+    const heldNames = {
+        document: (uuid: string) =>
+            uuid === "Item.potion" ? "Potion of Healing" : null,
+        actor: (uuid: string) => (uuid === ALICE ? "Alice" : null),
+        item: () => "Stronghold",
+    };
+
+    it("names what will run and who receives it, as it fired", () => {
+        expect(
+            describeHeldAction(
+                {
+                    action: {
+                        id: "a-grant",
+                        kind: "GRANT_ITEM",
+                        sourceUuid: "Item.potion",
+                        quantity: 2,
+                        recipient: { type: "TRIGGERING_ACTOR" },
+                    },
+                    triggeringActorUuid: ALICE,
+                    recipientUuids: [ALICE, "Actor.gone"],
+                },
+                heldNames,
+                t,
+            ),
+        ).toBe("Grants Potion of Healing ×2 to Alice, Actor.gone");
+    });
+
+    it("lists a GM pick's candidates, and the item an adjustment found", () => {
+        expect(
+            describeHeldAction(
+                {
+                    action: {
+                        id: "a-effect",
+                        kind: "APPLY_EFFECT",
+                        sourceUuid: "Item.x.ActiveEffect.y",
+                        recipient: {
+                            type: "ACTOR",
+                            actorUuids: [ALICE],
+                            selection: "GM_PICKS",
+                        },
+                    },
+                    triggeringActorUuid: null,
+                    recipientUuids: [],
+                },
+                heldNames,
+                t,
+            ),
+        ).toBe("Applies Item.x.ActiveEffect.y to the GM's pick of Alice");
+        expect(
+            describeHeldAction(
+                {
+                    action: {
+                        id: "a-adjust",
+                        kind: "ADJUST_PROGRESS",
+                        ref: { kind: "ITEM", id: "other" },
+                        delta: -3,
+                    },
+                    triggeringActorUuid: ALICE,
+                    recipientUuids: [],
+                    target: null,
+                },
+                heldNames,
+                t,
+            ),
+        ).toBe("Adjusts an item not found by -3");
     });
 });

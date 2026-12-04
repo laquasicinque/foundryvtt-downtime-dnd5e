@@ -20,6 +20,15 @@ export interface RollMessageConfig {
     rollMode?: string;
 }
 
+/**
+ * Extra dnd5e roll config marking a roll as the one a downtime method made
+ * (see `captureRollMessage`). dnd5e copies it into the config its roll hooks
+ * get, so spread it into the roll config: `actor.rollSkill({ ...marker, skill })`.
+ */
+export interface RollMarker {
+    readonly downtimeDnd5eRoll: string;
+}
+
 export interface FormulaData {
     total: number | null;
     natural: number | null;

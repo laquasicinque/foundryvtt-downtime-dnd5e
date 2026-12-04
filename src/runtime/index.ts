@@ -10,7 +10,7 @@ import { registerChatCards } from "../ui/chat";
 import { registerSheetTabs } from "../ui/sheets";
 import { v3Api } from "./api";
 import { legacyApi } from "./legacyApi";
-import { runMigration } from "./migration";
+import { resumeMigrationWhenActiveGM, runMigration } from "./migration";
 import { registerQueries } from "./relay";
 import { getWorldJournal } from "./stores";
 
@@ -37,5 +37,6 @@ export function init() {
 export async function ready() {
     setModuleApi(moduleApi);
     announceActivityAdapters();
+    resumeMigrationWhenActiveGM();
     await runMigration();
 }

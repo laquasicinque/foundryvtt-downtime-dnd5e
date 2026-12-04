@@ -38,6 +38,8 @@ export interface CommandFailure {
         message: LocalizedText | string;
         details?: unknown;
     };
+    /** What it couldn't take back (documents it made that couldn't be deleted again). */
+    warnings?: (LocalizedText | string)[];
 }
 
 export type CommandResult = CommandSuccess | CommandFailure;

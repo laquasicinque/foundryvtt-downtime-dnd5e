@@ -153,6 +153,11 @@ export class HistoryBuilder {
         targetEventId: string,
         revertedMilestoneEventIds: string[] = [],
     ) {
+        // Back to the value before the reverted change (history is a stack).
+        const target = this.events.find((e) => e.id === targetEventId);
+        if (target?.kind === "SET") this.value = target.before;
+        else if (target && "progress" in target)
+            this.value = target.progress.before;
         this.events.push({
             ...this.base(id, gm),
             kind: "REVERT",

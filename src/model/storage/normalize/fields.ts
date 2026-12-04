@@ -7,6 +7,7 @@
  */
 import { isFiniteNumber, isRecord, parseFinite } from "../../../lib/values";
 import { localized } from "../../../lib/text";
+import type { TrackedItemTemplate } from "../../../types/data";
 import type {
     I18nKey,
     I18nVars,
@@ -29,6 +30,16 @@ export interface NormalizeContext {
     /** Id generator for repairs; foundry.utils.randomID at runtime. */
     randomId(): string;
     t: Translate;
+    /**
+     * Parses an ADD_TRACKED_ITEM template, for actions kept in history (a
+     * held action's snapshot). Given by the item parser, which owns
+     * templates; without it, such snapshots are dropped.
+     */
+    parseTemplate?: (
+        raw: unknown,
+        path: string,
+        ctx: NormalizeContext,
+    ) => TrackedItemTemplate;
 }
 
 export type Raw = Record<string, unknown>;

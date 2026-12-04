@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { deriveState } from "../../../model/rules/derive";
 import { band, item, milestone, skillMethod } from "../../helpers/fixtures";
 import { gmUser, memoryEnv, player } from "../../helpers/memoryEnv";
@@ -23,6 +23,7 @@ import type {
     UseMethodCommand,
 } from "../../../types/commands";
 import { SerialQueue } from "../../../lib/SerialQueue";
+import { CommandError } from "../../../model/commands/CommandError";
 import { HistoryBuilder } from "../../helpers/HistoryBuilder";
 
 const ALICE = "Actor.alice";
@@ -112,7 +113,8 @@ describe("follow-up effects", () => {
                 },
             ),
         ]);
-        const prepared = await prepareCommand(use(), player, env);
+        // A GM's: a player's macro would wait for approval.
+        const prepared = await prepareCommand(use(), gmUser, env);
         expect(prepared.result.ok).toBe(true);
         expect(backend.commits).toHaveLength(1);
         expect(env.calls).toEqual([]);
@@ -149,7 +151,7 @@ describe("follow-up effects", () => {
             );
         };
         const prepared = await queue.run(() =>
-            prepareCommand(use(), player, env),
+            prepareCommand(use(), gmUser, env),
         );
         await prepared.followUp();
         expect(inner).toMatchObject({ ok: true });
@@ -168,7 +170,7 @@ describe("follow-up effects", () => {
         env.effects.runMacro = async () => {
             throw new Error("macro broke");
         };
-        const result = await exec(use());
+        const result = await exec(use(), gmUser);
         expect(result.ok && result.warnings).toHaveLength(1);
         expect(deriveState(get()).value).toBe(1);
     });
@@ -186,7 +188,7 @@ describe("follow-up effects", () => {
             env.calls.push({ kind: "runMacro", args: [uuid, ctx.undo] });
             if (!ctx.undo) throw new Error("macro broke");
         };
-        await exec(use());
+        await exec(use(), gmUser);
         const fired = get().history.find(
             (e): e is MilestoneEventData => e.kind === "MILESTONE",
         )!;
@@ -259,6 +261,34 @@ describe("follow-up effects", () => {
             },
         ]);
     });
+
+    it("says so when it can't delete them again", async () => {
+        const { backend, env, exec } = setup([withMilestone(grant)]);
+        backend.commit = async () => {
+            throw new Error("disk full");
+        };
+        const refused = {
+            key: "downtime-dnd5e.Effect.DeleteRefused",
+            vars: { uuids: `${ALICE}.Item.granted1` },
+        } as const;
+        env.effects.deleteDocuments = async () => {
+            throw new CommandError("FAILED", refused);
+        };
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+            const result = await exec(use());
+            expectError(result, "FAILED");
+            expect(result.warnings).toEqual([
+                {
+                    key: "downtime-dnd5e.Error.CommandLeftDocuments",
+                    vars: { error: refused },
+                },
+            ]);
+            expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+            warn.mockRestore();
+        }
+    });
 });
 
 describe("REVERT_LATEST", () => {
@@ -271,7 +301,7 @@ describe("REVERT_LATEST", () => {
 
     it("runs undo macros before deleting documents, and a failing one doesn't stop the revert", async () => {
         const { env, exec, get } = setup([undoable]);
-        await exec(use());
+        await exec(use(), gmUser);
         env.calls.length = 0;
         env.effects.runMacro = async (uuid, ctx) => {
             env.calls.push({ kind: "runMacro", args: [uuid, ctx.undo] });
@@ -297,7 +327,7 @@ describe("REVERT_LATEST", () => {
             env.calls.push({ kind: "runMacro", args: [uuid, ctx.undo] });
             contexts.push(ctx);
         };
-        await exec(use());
+        await exec(use(), gmUser);
         await exec(
             {
                 type: "UPDATE_ITEM",
@@ -318,6 +348,50 @@ describe("REVERT_LATEST", () => {
             action: null,
             undo: true,
         });
+    });
+
+    it("reverts a change whose adjustment of another store was never saved", async () => {
+        const { backend, exec, get } = setup(
+            [
+                item({
+                    methods: [skillMethod()],
+                    milestones: [
+                        milestone({
+                            at: 1,
+                            revertWithCause: true,
+                            actions: [
+                                {
+                                    id: "adj",
+                                    kind: "ADJUST_PROGRESS",
+                                    ref: { kind: "ITEM", id: "rep" },
+                                    delta: 1,
+                                },
+                            ],
+                        }),
+                    ],
+                }),
+            ],
+            [[WORLD_STORE, [item({ id: "rep" })]]],
+        );
+        const commit = backend.commit.bind(backend);
+        let worldFails = true;
+        backend.commit = async (store, data) => {
+            if (worldFails && store.kind === "WORLD")
+                throw new Error("disk full");
+            return commit(store, data);
+        };
+        expectError(await exec(use(), gmUser), "FAILED");
+        worldFails = false;
+        // The milestone was saved, its adjustment of "rep" wasn't.
+        const fired = get().history.find(
+            (e): e is MilestoneEventData => e.kind === "MILESTONE",
+        )!;
+        expect(fired.actions[0]!.adjustedEvent).not.toBeNull();
+        expect(get("rep", WORLD_STORE).history).toEqual([]);
+
+        expect((await exec(revert(), gmUser)).ok).toBe(true);
+        expect(deriveState(get()).value).toBe(0);
+        expect(get("rep", WORLD_STORE).history).toEqual([]);
     });
 
     it("refuses when the latest change isn't the one the GM confirmed", async () => {
@@ -358,8 +432,8 @@ describe("command ids", () => {
             }),
         ]);
         const command = { ...use(), commandId: "cmd0000001abcdef" };
-        const first = await exec(command);
-        const second = await exec(command);
+        const first = await exec(command, gmUser);
+        const second = await exec(command, gmUser);
 
         expect(first).toMatchObject({ ok: true });
         expect(second).toMatchObject({ ok: true, duplicate: true });

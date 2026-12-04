@@ -13,6 +13,15 @@ import { storeKey } from "../storage/stores";
 import { CommandError, localized } from "./CommandError";
 import type { LoadedStore, StoreBackend } from "../../types/commands";
 
+/** A unit of work's changes at one point (see `UnitOfWork.checkpoint`). */
+export type UnitCheckpoint = ReadonlyMap<
+    string,
+    Pick<
+        LoadedStore,
+        "items" | "order" | "categories" | "orderChanged" | "categoriesChanged"
+    >
+>;
+
 /**
  * Loads stores lazily, collects every change made by one command (including
  * chained effects on other items/stores), and commits them together.
@@ -22,7 +31,6 @@ export class UnitOfWork {
     readonly #stores = new Map<string, LoadedStore>();
     /** Stores that lose data in this unit (see `commitLast`). */
     readonly #losing = new Set<string>();
-    #committedAny = false;
     private readonly backend: StoreBackend;
 
     constructor(backend: StoreBackend) {
@@ -135,6 +143,43 @@ export class UnitOfWork {
     }
 
     /**
+     * The changes so far, to go back to with `restore` (a milestone action
+     * that fails part-way leaves nothing behind).
+     */
+    checkpoint(): UnitCheckpoint {
+        return new Map(
+            Array.from(this.#stores, ([key, store]) => [
+                key,
+                {
+                    items: new Map(store.items),
+                    order: [...store.order],
+                    categories: [...store.categories],
+                    orderChanged: store.orderChanged,
+                    categoriesChanged: store.categoriesChanged,
+                },
+            ]),
+        );
+    }
+
+    /** Undo every change made since `checkpoint`. */
+    restore(checkpoint: UnitCheckpoint): void {
+        // (Deleting the entry being visited is safe in a Map's loop.)
+        for (const [key, store] of this.#stores) {
+            const saved = checkpoint.get(key);
+            // Loaded since: loaded again, unchanged, when next needed.
+            if (!saved) this.#stores.delete(key);
+            else
+                Object.assign(store, {
+                    items: new Map(saved.items),
+                    order: [...saved.order],
+                    categories: [...saved.categories],
+                    orderChanged: saved.orderChanged,
+                    categoriesChanged: saved.categoriesChanged,
+                });
+        }
+    }
+
+    /**
      * Mark a store as losing data in this unit (e.g. the source of a moved
      * method), so it's written after the stores that gain it.
      */
@@ -218,15 +263,8 @@ export class UnitOfWork {
             });
         }
         commits.sort((a, b) => Number(a.removes) - Number(b.removes));
-        for (const { ref, commit } of commits) {
+        for (const { ref, commit } of commits)
             await this.backend.commit(ref, commit);
-            this.#committedAny = true;
-        }
-    }
-
-    /** At least one store was written by `commit` (even if a later one failed). */
-    get committedAny(): boolean {
-        return this.#committedAny;
     }
 }
 

@@ -9,11 +9,18 @@ import {
     chatMessageById,
     messageFlags,
 } from "../../foundry/chat";
+import {
+    touchesActor,
+    touchesJournal,
+    updateTouchesFlags,
+} from "../../foundry/documents";
 import { onHook } from "../../foundry/hooks";
 import { localizeText } from "../../foundry/i18n";
 import { isStoredText } from "../../model/storage/normalize/fields";
 import { isGM } from "../../foundry/users";
 import { getTrackedItem } from "../../runtime/api";
+import { getWorldJournal } from "../../runtime/stores";
+import type { StoreRef } from "../../types/data";
 import { revertLatest } from "../actions";
 import { resolveApproval } from "../approvals";
 import { openHistory } from "../history/HistoryApp";
@@ -76,21 +83,52 @@ async function renderLive(element: HTMLElement, ref: ChatCardRef) {
     }
 }
 
-/** Re-render the live part of every downtime card in the DOM (chat log, popout, notifications). */
-function refreshVisibleCards() {
+/** A changed document is (part of) the store's actor, or a world journal page. */
+function touchesStore(
+    doc: unknown,
+    store: StoreRef,
+    journalId: string | null,
+): boolean {
+    // Card refs come from message flags: check the shape.
+    if (store.kind === "WORLD")
+        return journalId !== null && touchesJournal(doc, journalId);
+    return (
+        typeof store.actorUuid === "string" &&
+        touchesActor(doc, store.actorUuid)
+    );
+}
+
+/**
+ * Re-render the live part of the downtime cards in the DOM (chat log, popout,
+ * notifications) whose store one of `changed` belongs to; with
+ * `worldChanged`, every world store card.
+ */
+function refreshVisibleCards(
+    changed: readonly unknown[],
+    worldChanged: boolean,
+) {
+    const journalId = getWorldJournal()?.id ?? null;
     for (const element of document.querySelectorAll<HTMLElement>(
         ".chat-message[data-message-id]",
     )) {
         if (!element.querySelector(".downtime-dnd5e-card")) continue;
         const ref = cardRef(chatMessageById(element.dataset.messageId!));
-        if (ref) void renderLive(element, ref);
+        if (
+            ref &&
+            ((worldChanged && ref.store.kind === "WORLD") ||
+                changed.some((doc) => touchesStore(doc, ref.store, journalId)))
+        )
+            void renderLive(element, ref);
     }
 }
 
-const DATA_HOOKS = [
-    "updateActor",
-    "updateActorDelta",
-    "updateToken",
+/** Cards show only the stores' data (module flags, journal pages) and actor names. */
+const ACTOR_HOOKS = ["updateActor", "updateActorDelta", "updateToken"] as const;
+const JOURNAL_HOOKS = [
+    // The world journal itself: deleted, or created (restoring from V1).
+    "createJournalEntry",
+    "updateJournalEntry",
+    "deleteJournalEntry",
     "createJournalEntryPage",
     "updateJournalEntryPage",
     "deleteJournalEntryPage",
@@ -117,12 +155,36 @@ export function registerChatCards() {
     });
 
     let pending: number | null = null;
-    const schedule = () => {
+    /** Documents changed since the last refresh. */
+    const changed: unknown[] = [];
+    /** Whether the world journal was replaced or deleted since then. */
+    let worldChanged = false;
+    const schedule = (doc: unknown) => {
+        changed.push(doc);
         if (pending !== null) return;
         pending = window.setTimeout(() => {
             pending = null;
-            refreshVisibleCards();
+            const world = worldChanged;
+            worldChanged = false;
+            refreshVisibleCards(changed.splice(0), world);
         }, 50);
     };
-    for (const hook of DATA_HOOKS) onHook(hook, schedule);
+    for (const hook of ACTOR_HOOKS)
+        onHook(hook, (doc: unknown, changes?: unknown) => {
+            if (updateTouchesFlags(changes, CONSTANTS.MODULE_ID)) schedule(doc);
+        });
+    // The journal last seen as the world's: its deletion, or another one
+    // taking over, changes every world card (as StoreState's watch does).
+    let knownJournal: string | null = null;
+    for (const hook of JOURNAL_HOOKS)
+        onHook(hook, (doc: unknown) => {
+            const current = getWorldJournal()?.id ?? null;
+            if (
+                current !== knownJournal ||
+                (knownJournal !== null && touchesJournal(doc, knownJournal))
+            )
+                worldChanged = true;
+            knownJournal = current;
+            schedule(doc);
+        });
 }

@@ -2,10 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { t } from "../../helpers/i18n";
 import {
     actionProblems,
+    catchUpOnEdit,
+    detectFirings,
     detectMilestones,
     hitsMilestone,
     milestoneProblems,
+    repeatFloor,
     repeatProgress,
+    waitingOnEdit,
 } from "../../../model/rules/milestones";
 import { computeDelta } from "../../../model/rules/progress";
 import { item, milestone } from "../../helpers/fixtures";
@@ -141,6 +145,29 @@ describe("EVERY (repeating) milestones", () => {
         expect(detectMilestones([capped], 0, 40, { batch: 3 })).toHaveLength(0);
     });
 
+    it("says which batch each firing pays for", () => {
+        const batches = (...args: Parameters<typeof detectFirings>) =>
+            detectFirings(...args).map((f) => f.batchAt);
+        expect(batches([every8], 5, 25, {})).toEqual([8, 16, 24]);
+        expect(batches([every8], 7, 24, {}, 15)).toEqual([16, 24]);
+        expect(batches([{ ...every8, maxTimes: 2 }], 0, 40, {})).toEqual([
+            8, 16,
+        ]);
+        const cross = milestone({ id: "c", at: 8 });
+        expect(batches([cross], 0, 8, {})).toEqual([null]);
+    });
+
+    it("counts from a batch a kept firing paid for, for that milestone only", () => {
+        const other = { ...every8, id: "other" };
+        const fired = detectMilestones([every8, other], 0, 8, {}, 0, {
+            batch: 8,
+        });
+        expect(fired.map((m) => m.id)).toEqual(["other"]);
+        expect(repeatFloor(0, { batch: 8 }, "batch")).toBe(8);
+        expect(repeatFloor(12, { batch: 8 }, "batch")).toBe(12);
+        expect(repeatFloor(3, {}, "batch")).toBe(3);
+    });
+
     it("reports progress through the current batch", () => {
         expect(repeatProgress(29, 8)).toEqual({
             inBatch: 5,
@@ -185,6 +212,13 @@ describe("milestone and action problems", () => {
         expect(p({ at: 0, match: "EVERY" })).toEqual([true]);
     });
 
+    it("says a CROSS milestone at or below the minimum doesn't fire, unless it completes the item on save", () => {
+        const message = (patch: Partial<MilestoneData>) =>
+            milestoneProblems(milestone({ at: 0, ...patch }), ctx)[0]!.message;
+        expect(message({ actions: [] })).toMatch(/doesn't fire/);
+        expect(message({})).toMatch(/fires as soon as you save/);
+    });
+
     it("blocks incomplete actions and impossible recipients", () => {
         const a = (action: MilestoneAction) =>
             actionProblems(action, ctx).map((x) => [x.blocking, x.message]);
@@ -224,5 +258,55 @@ describe("milestone and action problems", () => {
                 delta: 2,
             }),
         ).toEqual([]);
+    });
+});
+
+describe("milestones a GM's edit moves or adds at or below progress", () => {
+    const done = milestone({ id: "done", at: 10 });
+    const reward = milestone({ id: "reward", at: 4, actions: [] });
+    const previous = [done, reward];
+
+    it("catches up only completion milestones that haven't fired, on items not complete", () => {
+        const edited = [
+            { ...done, at: 5 },
+            { ...reward, at: 3 },
+            milestone({ id: "new", at: 2, actions: [] }),
+        ];
+        expect(
+            catchUpOnEdit(previous, edited, 6, {}, false).map((m) => m.id),
+        ).toEqual(["done"]);
+        expect(catchUpOnEdit(previous, edited, 6, {}, true)).toEqual([]);
+        expect(catchUpOnEdit(previous, edited, 6, { done: 1 }, false)).toEqual(
+            [],
+        );
+        expect(catchUpOnEdit(previous, edited, 4, {}, false)).toEqual([]);
+        // Not moved: nothing to catch up.
+        expect(catchUpOnEdit(previous, previous, 12, {}, false)).toEqual([]);
+    });
+
+    it("lists the other CROSS milestones there that can still fire as waiting", () => {
+        const edited = [
+            { ...done, at: 5 },
+            { ...reward, at: 3 },
+            milestone({ id: "new", at: 2, actions: [] }),
+            milestone({ id: "used", at: 1, actions: [] }),
+            milestone({ id: "exact", at: 1, match: "EXACT", actions: [] }),
+        ];
+        const caughtUp = catchUpOnEdit(previous, edited, 6, {}, false);
+        expect(
+            waitingOnEdit(previous, edited, 6, 6, { used: 1 }, caughtUp).map(
+                (m) => m.id,
+            ),
+        ).toEqual(["reward", "new"]);
+        // On a complete item the completion milestone waits too.
+        expect(
+            waitingOnEdit(previous, edited, 6, 6, {}, []).map((m) => m.id),
+        ).toContain("done");
+        // A raised minimum jumps progress over those above where it was: they fire.
+        expect(
+            waitingOnEdit(previous, edited, 2, 6, {}, caughtUp).map(
+                (m) => m.id,
+            ),
+        ).toEqual(["new", "used"]);
     });
 });

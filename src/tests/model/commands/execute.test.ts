@@ -9,6 +9,7 @@ import {
     player,
 } from "../../helpers/memoryEnv";
 import { MemoryBackend } from "../../helpers/MemoryBackend";
+import { HistoryBuilder } from "../../helpers/HistoryBuilder";
 import type {
     FixedMethodData,
     MethodEventData,
@@ -528,7 +529,8 @@ describe("milestones", () => {
         const { exec, get } = setup([source], aliceStore, [
             [WORLD_STORE, [reputation]],
         ]);
-        await exec(use());
+        // A player's would wait for approval (it writes to the world store).
+        await exec(use(), gmUser);
 
         const rep = get("rep", WORLD_STORE);
         expect(deriveState(rep).value).toBe(2);
@@ -568,7 +570,8 @@ describe("milestones", () => {
         const { exec, backend, get } = setup([
             item({ methods: [skillMethod()], milestones: [ms] }),
         ]);
-        await exec(use());
+        // A player's would wait for approval (it adds to the world store).
+        await exec(use(), gmUser);
         const created = (get().history[1] as MilestoneEventData).actions[0]!
             .createdItems[0]!;
         expect(created.store).toEqual(WORLD_STORE);
@@ -655,7 +658,8 @@ describe("REVERT_LATEST", () => {
         const { exec, get } = setup([
             item({ methods: [skillMethod()], milestones: [macro] }),
         ]);
-        await exec(use());
+        // A player's macro would wait for approval.
+        await exec(use(), gmUser);
         const result = await exec(
             { type: "REVERT_LATEST", store: aliceStore, itemId: "item1" },
             gmUser,
@@ -1053,6 +1057,70 @@ describe("TRANSFER", () => {
         expect(world.map((i) => [i.id, i.requirements.length])).toEqual([
             ["a", 0],
         ]);
+    });
+
+    it("moves out of the world, leaving what it needs there", async () => {
+        const { exec, backend } = setup(linked(), WORLD_STORE, [
+            [bobStore, []],
+        ]);
+        const result = await exec(
+            {
+                type: "TRANSFER",
+                store: WORLD_STORE,
+                dest: bobStore,
+                mode: "MOVE",
+                itemIds: ["a"],
+                choices: {},
+            },
+            gmUser,
+        );
+        // b still resolves from bob's store through the world.
+        expect(result).toMatchObject({ ok: true, transferred: { a: "a" } });
+        expect(backend.stores.get("world")!.items.map((i) => i.id)).toEqual([
+            "b",
+        ]);
+        expect(
+            backend.stores.get("actor:Actor.bob")!.items.map((i) => i.id),
+        ).toEqual(["a"]);
+    });
+
+    it("points world history at items moved between actors", async () => {
+        const adjusted = {
+            store: aliceStore,
+            itemId: "b",
+            eventId: "x",
+        };
+        const worldItem = item({
+            id: "w",
+            history: new HistoryBuilder()
+                .method("e1", 5)
+                .milestone("m1", "ms1", "e1", [
+                    {
+                        actionId: "adj",
+                        kind: "ADJUST_PROGRESS",
+                        adjustedEvent: adjusted,
+                    },
+                ]).events,
+        });
+        const { exec, backend } = setup(linked(), aliceStore, [
+            [bobStore, []],
+            [WORLD_STORE, [worldItem]],
+        ]);
+        const result = await exec(
+            {
+                type: "TRANSFER",
+                store: aliceStore,
+                dest: bobStore,
+                mode: "MOVE",
+                itemIds: ["b"],
+                choices: { references: { "a:req:r": "KEEP" } },
+            },
+            gmUser,
+        );
+        expect(result.ok).toBe(true);
+        expect(backend.item(WORLD_STORE, "w")!.history[1]).toMatchObject({
+            actions: [{ adjustedEvent: { ...adjusted, store: bobStore } }],
+        });
     });
 
     it("refuses a move to the same store", async () => {

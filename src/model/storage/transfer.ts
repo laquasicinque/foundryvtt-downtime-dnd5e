@@ -53,10 +53,20 @@ export interface ActionSite {
 
 export type RefSite = ItemRequirementSite | MethodRequirementSite | ActionSite;
 
-const siteKey = (itemId: Id, site: RefSite) =>
-    site.kind === "ACTION"
-        ? `${itemId}:action:${site.actionId}`
-        : `${itemId}:req:${site.requirementId}`;
+/**
+ * Unique per site: a method's requirement ids are only unique within the
+ * method, and an action's within its milestone.
+ */
+const siteKey = (itemId: Id, site: RefSite) => {
+    switch (site.kind) {
+        case "ITEM_REQUIREMENT":
+            return `${itemId}:req:${site.requirementId}`;
+        case "METHOD_REQUIREMENT":
+            return `${itemId}:method:${site.methodId}:req:${site.requirementId}`;
+        case "ACTION":
+            return `${itemId}:action:${site.milestoneId}:${site.actionId}`;
+    }
+};
 
 /** Every reference to another tracked item, with where it sits. */
 export function refSites(item: TrackedItemData): RefSite[] {
@@ -156,7 +166,11 @@ export interface TransferInput {
     sourceCategories: readonly CategoryData[];
     destItems: readonly TrackedItemData[];
     destCategories: readonly CategoryData[];
-    /** World store items (for resolving references from an actor store). null if unavailable. */
+    /**
+     * World store items, when neither side is the world (for resolving
+     * references from an actor store, and relocating history). null if
+     * unavailable. A world source or destination is read from its own list.
+     */
     worldItems: readonly TrackedItemData[] | null;
     /** The items the user picked. */
     itemIds: readonly Id[];
@@ -214,6 +228,10 @@ export interface TransferPlan {
         remove: Id[];
         /** Items staying in the source, with references removed. */
         updateSource: TrackedItemData[];
+        /** Items already in the destination whose history pointed at moved items. */
+        updateDest: TrackedItemData[];
+        /** The same for world items, when neither side is the world. */
+        updateWorld: TrackedItemData[];
         /** The destination's categories after the transfer, or null if unchanged. */
         destCategories: CategoryData[] | null;
     };
@@ -306,7 +324,7 @@ export function planTransfer(
             for (const milestone of item.milestones)
                 for (const action of milestone.actions)
                     if (ownsRecipient(action)) {
-                        const key = `${sourceId}:recipient:${action.id}`;
+                        const key = `${sourceId}:recipient:${milestone.id}:${action.id}`;
                         recipients.push({
                             key,
                             itemId: sourceId,
@@ -384,14 +402,18 @@ export function planTransfer(
             if (issue.itemId === item.id && issue.choice === "SWITCH")
                 item = switchRecipient(item, issue.milestoneId, issue.actionId);
         item = relocate(remapRefs(item, idMap));
+        // A copy starts fresh: no history, and no milestone action added it.
+        const { createdBy, ...rest } = item;
         create.push({
-            ...item,
+            ...rest,
             id: entry.destId,
             categoryId:
                 entry.why === "SELECTED" && chosenCategory
                     ? chosenCategory.id
                     : categoryFor(item),
-            ...(entry.mode === "COPY" && { history: [] }),
+            ...(entry.mode === "COPY"
+                ? { history: [] }
+                : createdBy && { createdBy }),
         });
     }
 
@@ -410,6 +432,18 @@ export function planTransfer(
         item = relocate(item);
         if (item !== original) updateSource.push(item);
     }
+    // History elsewhere pointing at moved items follows them too: the
+    // destination's own items, and the world's.
+    const relocated = (items: readonly TrackedItemData[] | null) =>
+        (items ?? []).flatMap((original) => {
+            const item = relocate(original);
+            return item !== original ? [item] : [];
+        });
+    const updateDest = relocated(input.destItems);
+    const updateWorld =
+        input.source.kind === "WORLD" || input.dest.kind === "WORLD"
+            ? []
+            : relocated(input.worldItems);
 
     return {
         entries,
@@ -420,6 +454,8 @@ export function planTransfer(
             create,
             remove: sameStore ? [] : moved,
             updateSource,
+            updateDest,
+            updateWorld,
             destCategories:
                 destCategories.length !== input.destCategories.length
                     ? destCategories
@@ -429,9 +465,11 @@ export function planTransfer(
 }
 
 /**
- * The item with history locations (tracked items its milestones created,
- * events they wrote on other items) that point at moved items pointed at
- * where those went. The same object if none do.
+ * The item with locations that point at moved items pointed at where those
+ * went: in its history, tracked items its milestones created and events
+ * they wrote on other items, the item a held adjustment will adjust once
+ * approved, and the action an adjustment names as its cause; and the
+ * action it names as having added it. The same object if none do.
  */
 export function relocateHistory(
     item: TrackedItemData,
@@ -450,21 +488,66 @@ export function relocateHistory(
         changed = true;
         return { ...location, store: to, itemId: destId };
     };
+    // A held action's other fields name actors and its config, not items.
     const relocate = (
         result: MilestoneActionResult,
     ): MilestoneActionResult => ({
         ...result,
         createdItems: result.createdItems.map(move),
         adjustedEvent: result.adjustedEvent && move(result.adjustedEvent),
+        ...(result.held?.target && {
+            held: { ...result.held, target: move(result.held.target) },
+        }),
     });
     const history = item.history.map((event) => {
         if (event.kind === "MILESTONE")
             return { ...event, actions: event.actions.map(relocate) };
         if (event.kind === "APPROVAL")
             return { ...event, result: relocate(event.result) };
+        if (event.kind === "ADJUST" && event.cause)
+            return { ...event, cause: move(event.cause) };
         return event;
     });
-    return changed ? { ...item, history } : item;
+    const createdBy = item.createdBy && move(item.createdBy);
+    return changed
+        ? { ...item, history, ...(createdBy && { createdBy }) }
+        : item;
+}
+
+/**
+ * The stores, other than `exclude`, that the items' history names: where
+ * their milestones added or adjusted tracked items, and where the actions
+ * named as having added them or as causing their adjustments are. History
+ * there may point at the items, so it follows them when they move (see
+ * `relocateHistory`).
+ */
+export function storesNamedBy(
+    items: readonly TrackedItemData[],
+    exclude: readonly StoreRef[],
+): StoreRef[] {
+    const skip = new Set(exclude.map(storeKey));
+    const found = new Map<string, StoreRef>();
+    const add = (store: StoreRef) => {
+        const key = storeKey(store);
+        if (!skip.has(key) && !found.has(key)) found.set(key, store);
+    };
+    for (const item of items) {
+        if (item.createdBy) add(item.createdBy.store);
+        for (const event of item.history) {
+            if (event.kind === "ADJUST" && event.cause) add(event.cause.store);
+            const results =
+                event.kind === "MILESTONE"
+                    ? event.actions
+                    : event.kind === "APPROVAL"
+                      ? [event.result]
+                      : [];
+            for (const result of results) {
+                for (const location of result.createdItems) add(location.store);
+                if (result.adjustedEvent) add(result.adjustedEvent.store);
+            }
+        }
+    }
+    return [...found.values()];
 }
 
 function ownsRecipient(action: MilestoneAction): boolean {
@@ -511,11 +594,18 @@ function findReferenceIssues(
     const selected = transferred.filter(
         (i) => set.get(i.id)?.why === "SELECTED",
     );
-    // After the transfer, from the destination: what's there + the picked items + the world.
+    // After the transfer, from the destination: what's there + the picked
+    // items + the world. Out of the world, what stays there still counts.
+    const worldStore =
+        input.dest.kind === "WORLD"
+            ? null
+            : input.source.kind === "WORLD"
+              ? input.sourceItems.filter((i) => set.get(i.id)?.mode !== "MOVE")
+              : input.worldItems;
     const destView: RefContext = {
         self: transferred[0]!,
         sameStore: [...input.destItems, ...selected],
-        worldStore: input.dest.kind === "WORLD" ? null : input.worldItems,
+        worldStore,
         actingActorStore: null,
     };
     const resolvesFromDest = (targetId: Id) =>

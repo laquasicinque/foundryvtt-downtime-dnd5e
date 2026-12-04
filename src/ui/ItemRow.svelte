@@ -1,5 +1,6 @@
 <script lang="ts">
     import { localize } from "../foundry/i18n";
+    import { actorFromUuidSync, isOwnedByCurrentUser } from "../foundry/actors";
     import {
         createContextMenu,
         type ContextMenuEntry,
@@ -62,6 +63,26 @@
     };
 
     /**
+     * Players act only as actors they own (the GM rejects anything else, after
+     * the roll): the store's actor, or the acting actor for world items. Null
+     * if they can, or the actor isn't in memory (the GM decides then).
+     */
+    const notOwner = $derived.by(() => {
+        if (isGM) return null;
+        const uuid =
+            item.store.kind === "ACTOR"
+                ? item.store.actorUuid
+                : actingActorUuid;
+        const actor = uuid ? actorFromUuidSync(uuid) : null;
+        if (!actor || isOwnedByCurrentUser(actor)) return null;
+        return localize(
+            item.store.kind === "ACTOR"
+                ? "downtime-dnd5e.Error.NotOwner"
+                : "downtime-dnd5e.Error.NotActingOwner",
+        );
+    });
+
+    /**
      * What to show for each method. MACRO requirements can only be checked on
      * use, so they never disable the card here.
      */
@@ -89,6 +110,7 @@
         const reasons: string[] = [];
         if (item.locked)
             reasons.push(localize("downtime-dnd5e.ItemRow.Locked"));
+        if (notOwner) reasons.push(notOwner);
         if (gmOnlyForPlayer)
             reasons.push(localize("downtime-dnd5e.Error.GMOnlyMethod"));
         if (state !== "AVAILABLE" && availability.state !== "AVAILABLE") {
@@ -120,7 +142,11 @@
             summary: methodSummary(method),
             // Locked blocks everyone (unlock first). Otherwise GMs have the final say over
             // requirements and usage limits, but see why players can't use the method.
-            disabled: item.locked || gmOnlyForPlayer || (blocked && !isGM),
+            disabled:
+                item.locked ||
+                gmOnlyForPlayer ||
+                notOwner !== null ||
+                (blocked && !isGM),
             warning: !item.locked && blocked && isGM,
             reason: reasons.join(" · "),
             usageNote,
@@ -416,7 +442,14 @@
 
     {#if expanded}
         {#if item.description}
-            <div class="description"><RichText html={item.description} /></div>
+            <div class="description">
+                <RichText
+                    html={item.description}
+                    actorUuid={item.store.kind === "ACTOR"
+                        ? item.store.actorUuid
+                        : null}
+                />
+            </div>
         {/if}
         <ul
             class="methods"

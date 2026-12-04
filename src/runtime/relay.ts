@@ -20,7 +20,7 @@ import {
     recordFailedActions,
     type PreparedCommand,
 } from "../model/commands/execute";
-import { errorText, localized } from "../model/commands/CommandError";
+import { localized } from "../model/commands/CommandError";
 import type { Command, CommandEnv, CommandResult } from "../types/commands";
 import type { LocalizedText } from "../types/i18n";
 import { QueueWaitTimeout, SerialQueue } from "../lib/SerialQueue";
@@ -33,6 +33,7 @@ import { getSetting } from "../foundry/settings";
 import { activeGM, currentUser, isActiveGM, type User } from "../foundry/users";
 import { randomId } from "../foundry/utils";
 import { foundryActors, isSoleOwner } from "./actors";
+import { foundryDocuments } from "./documents";
 import { foundryEffects } from "./effects";
 import { foundryStores } from "./stores";
 
@@ -40,9 +41,19 @@ const QUERY = CONSTANTS.QUERIES.command;
 const QUERY_TIMEOUT_MS = 30_000;
 /** A relayed command's reply is due this long before its sender gives up. */
 const REPLY_MARGIN_MS = 2_000;
+/**
+ * Time a relayed command gets to run: one that can't start at least this
+ * long before its reply is due is dropped (Relay.Busy), so its sender never
+ * gives up on it (and tries again, as a new command) while the GM is still
+ * applying it.
+ */
+const RUN_BUDGET_MS = 10_000;
 
 /** One queue for every command on this client (see SerialQueue for why one). */
 const queue = new SerialQueue();
+
+/** Items whose milestone macros and announcements are still running (see CommandEnv). */
+const followUpsRunning = new Map<string, number>();
 
 /** Run a job in the command queue, so no command runs alongside it (e.g. migration). */
 export function runExclusive<T>(job: () => Promise<T>): Promise<T> {
@@ -54,6 +65,7 @@ function commandEnv(withoutGM = false): CommandEnv {
         stores: foundryStores,
         effects: foundryEffects,
         actors: foundryActors,
+        documents: foundryDocuments,
         evaluateFormula: (formula, data) =>
             evaluateFormula(formula, data as Record<string, unknown>),
         approvalDefault: () =>
@@ -62,6 +74,7 @@ function commandEnv(withoutGM = false): CommandEnv {
         randomId,
         t: localize,
         withoutGM,
+        followUpsRunning,
     };
 }
 
@@ -70,9 +83,10 @@ interface ExecuteOptions {
     withoutGM?: boolean;
     /**
      * A relayed command: when its reply is due (a timestamp, before its
-     * sender stops waiting). It's dropped if it can't start by then, and the
-     * reply goes then even if follow-up effects are still running (without
-     * their warnings; the GM still sees them).
+     * sender stops waiting). It's dropped if it can't start in time to run
+     * by then (RUN_BUDGET_MS), and the reply goes then even if follow-up
+     * effects are still running (without their warnings; the GM still sees
+     * them).
      */
     replyBy?: number;
 }
@@ -95,7 +109,7 @@ async function execute(
     try {
         prepared = await queue.run(
             () => prepareCommand(command, commandUser, env),
-            timeLeft(),
+            relayed ? Math.max(0, timeLeft() - RUN_BUDGET_MS) : timeLeft(),
         );
     } catch (error) {
         if (!(error instanceof QueueWaitTimeout)) throw error;
@@ -128,16 +142,9 @@ async function runFollowUps(
     env: CommandEnv,
     notify: boolean,
 ): Promise<(LocalizedText | string)[]> {
-    const failures = await followUp();
-    try {
-        if (failures.some((failure) => failure.action))
-            await queue.run(
-                () => recordFailedActions(failures, env),
-                QUERY_TIMEOUT_MS,
-            );
-    } catch (error) {
-        failures.push({ message: errorText(error), action: null });
-    }
+    const failures = await followUp((failed) =>
+        queue.run(() => recordFailedActions(failed, env), QUERY_TIMEOUT_MS),
+    );
     const warnings = failures.map((failure) => failure.message);
     for (const warning of warnings)
         Logger.error(
@@ -177,18 +184,21 @@ export function registerQueries() {
  * Send a command. Runs locally on the active GM. Without a GM online, a
  * player may still use methods on an actor only they own; milestone actions
  * other than complete, lock and announce then wait for GM approval.
- * Follow-up effects that failed (a milestone macro, say) are shown to the
- * user as warnings.
+ * Follow-up effects that failed (a milestone macro, say), and documents a
+ * failed command made but couldn't delete again, are shown to the user as
+ * warnings.
  */
 export async function dispatch(input: Command): Promise<CommandResult> {
     const result = await send(input);
-    if (result.ok)
-        for (const warning of result.warnings ?? [])
-            notifyWarn(
-                localize("downtime-dnd5e.Relay.FollowUpFailed", {
-                    error: localizeText(warning),
-                }),
-            );
+    for (const warning of result.warnings ?? [])
+        notifyWarn(
+            result.ok
+                ? localize("downtime-dnd5e.Relay.FollowUpFailed", {
+                      error: localizeText(warning),
+                  })
+                : // What a failed command couldn't take back.
+                  localizeText(warning),
+        );
     return result;
 }
 

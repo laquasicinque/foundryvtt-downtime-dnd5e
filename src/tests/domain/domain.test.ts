@@ -3,7 +3,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { executeCommand } from "../../model/commands/execute";
 import type { CommandUser } from "../../types/commands";
 import { item, milestone, skillMethod } from "../helpers/fixtures";
-import { memoryEnv, player, type FakeActor } from "../helpers/memoryEnv";
+import {
+    gmUser,
+    memoryEnv,
+    player,
+    type FakeActor,
+} from "../helpers/memoryEnv";
 import { MemoryBackend } from "../helpers/MemoryBackend";
 import type {
     FixedMethodData,
@@ -166,6 +171,15 @@ describe("TrackedItem", () => {
         await expect(tracked.adjust(1)).rejects.toBeInstanceOf(DowntimeError);
         await expect(tracked.adjust(1)).rejects.toMatchObject({
             code: "FORBIDDEN",
+        });
+    });
+
+    it("says in the user's language when the item is gone", async () => {
+        const { tracked } = setup(data, gmUser);
+        await tracked.delete();
+        await expect(tracked.reload()).rejects.toMatchObject({
+            code: "NOT_FOUND",
+            message: t("downtime-dnd5e.Error.ItemGone", { item: data.name }),
         });
     });
 

@@ -38,8 +38,11 @@ import {
     logIssues,
     migrateV1Data,
     ownModuleFlags,
+    runMigration,
     storeFlagKey,
     v1ActorData,
+    worldHasV1Data,
+    type MigrationReport,
 } from "./migration";
 import { runExclusive } from "./relay";
 import {
@@ -64,6 +67,8 @@ export interface StoreDiagnosis {
         key: string;
         /** Position among the store's stored items (several can claim one key in the world). */
         index: number;
+        /** The world page holding it (null in an actor store). */
+        pageId: string | null;
         name: string | null;
         reasons: string[];
         raw: unknown;
@@ -76,6 +81,17 @@ export interface StoreDiagnosis {
     }[];
     /** Fields the normaliser fixed on read (not yet saved back). */
     repaired: { itemId: string; itemName: string; messages: string[] }[];
+    /**
+     * Its V1 data isn't converted yet (until it is, the world refuses
+     * writes): see `convertAgain`, `startWorldEmpty`.
+     */
+    awaitsConversion: boolean;
+    /**
+     * V1 records converting leaves out, and why: awaiting conversion, those
+     * it would leave out; converted, those it left out (not in its V3 data,
+     * by id), kept only in its V1 data.
+     */
+    unconverted: { name: string; reasons: string[]; raw: unknown }[];
 }
 
 /** The world's item pages, decoded the way the store reads them (see `worldPageEntries`). */
@@ -112,6 +128,9 @@ function summarize(
     hasV3: boolean,
     hasV1Backup: boolean,
     decoded: Pick<DecodedCollection, "items" | "broken" | "issues">,
+    awaitsConversion: boolean,
+    unconverted: StoreDiagnosis["unconverted"],
+    pageIdAt: (index: number) => string | null = () => null,
 ): StoreDiagnosis {
     const names = new Map(decoded.items.map((i) => [i.id, i.name]));
     const repaired = Iter.from(decoded.issues)
@@ -138,6 +157,7 @@ function summarize(
         broken: decoded.broken.map(({ key, index, result }) => ({
             key,
             index,
+            pageId: pageIdAt(index),
             name:
                 typeof (result.raw as { name?: unknown } | null)?.name ===
                 "string"
@@ -165,19 +185,92 @@ function summarize(
             itemName: names.get(itemId) ?? itemId,
             messages: entries.map((entry) => entry.message),
         })),
+        awaitsConversion,
+        unconverted,
     };
+}
+
+/**
+ * The V1 records converting leaves out (dry: each converted on its own,
+ * nothing written), and why. With `v3` (the store is converted), only
+ * those whose id it doesn't have: a conversion that failed on some kept
+ * the rest, so these are only in the V1 data.
+ */
+function leftOut(
+    v1: { items: unknown; categories: unknown },
+    actor: Actor | null,
+    v3: Pick<DecodedCollection, "items" | "broken"> | null,
+): StoreDiagnosis["unconverted"] {
+    const ids = new Set([
+        ...(v3?.items.map((item) => item.id) ?? []),
+        ...(v3?.broken.map((broken) => broken.key) ?? []),
+    ]);
+    const found: StoreDiagnosis["unconverted"] = [];
+    const check = (
+        list: unknown,
+        convert: (raw: unknown) => MigrationReport,
+        converted: (report: MigrationReport) => boolean,
+    ) => {
+        for (const [index, raw] of (Array.isArray(list)
+            ? list
+            : []
+        ).entries()) {
+            const record = isRecord(raw) ? raw : {};
+            const id = typeof record.id === "string" ? record.id : null;
+            if (id !== null && ids.has(id)) continue;
+            const report = convert(raw);
+            if (converted(report)) continue;
+            found.push({
+                name:
+                    typeof record.name === "string"
+                        ? record.name
+                        : (id ??
+                          localize("downtime-dnd5e.Repair.V1Record", {
+                              number: index + 1,
+                          })),
+                reasons: report.issues
+                    .filter(({ issue }) => issue.severity === "fatal")
+                    .map(({ issue }) => localizeText(issue.message)),
+                raw,
+            });
+        }
+    };
+    check(
+        v1.items,
+        (raw) => migrateV1Data([raw], [], actor),
+        (report) => report.items.length > 0,
+    );
+    check(
+        v1.categories,
+        (raw) => migrateV1Data([], [raw], actor),
+        (report) => report.categories.length > 0,
+    );
+    return found;
 }
 
 /** Diagnose the world and every actor with downtime data. */
 export function diagnoseAll(): StoreDiagnosis[] {
     const results: StoreDiagnosis[] = [];
+    const world = decodeWorld();
+    const worldConverted = !!getWorldJournal();
+    const worldV1 = worldHasV1Data()
+        ? {
+              items: getSetting(CONSTANTS.SETTINGS.worldActivities),
+              categories: getSetting(CONSTANTS.SETTINGS.worldCategories),
+          }
+        : null;
     results.push(
         summarize(
             { kind: "WORLD" },
             localize("downtime-dnd5e.Review.World"),
-            !!getWorldJournal(),
+            worldConverted,
             worldHasV1Backup(),
-            decodeWorld().decoded,
+            world.decoded,
+            !worldConverted && worldV1 !== null,
+            worldV1
+                ? leftOut(worldV1, null, worldConverted ? world.decoded : null)
+                : [],
+            (index) => world.entries[index]?.page.id ?? null,
         ),
     );
     for (const actor of worldActors()) {
@@ -187,6 +280,7 @@ export function diagnoseAll(): StoreDiagnosis[] {
         const decoded = raw
             ? decodeActorCollection(raw, randomId, localize)
             : { items: [], broken: [], issues: [] };
+        const v1 = v1ActorData(actor);
         results.push(
             summarize(
                 { kind: "ACTOR", actorUuid: actor.uuid! },
@@ -194,10 +288,34 @@ export function diagnoseAll(): StoreDiagnosis[] {
                 !!raw,
                 hasV1Backup,
                 decoded,
+                !raw && v1 !== null,
+                v1 ? leftOut(v1, actor, raw ? decoded : null) : [],
             ),
         );
     }
     return results;
+}
+
+/**
+ * Convert the V1 data of stores not converted yet, as on load (see
+ * `migrateStores`), for when that failed. Records it can't convert are
+ * left out (the V1 data is kept as it was).
+ */
+export async function convertAgain(): Promise<void> {
+    requireActiveGM();
+    await runMigration();
+}
+
+/**
+ * Start the world's V3 data empty, leaving its V1 data unconverted but
+ * kept (Restore from V1 converts it later): the world store refuses
+ * writes until it has V3 data.
+ */
+export async function startWorldEmpty(): Promise<void> {
+    requireActiveGM();
+    await runExclusive(async () => {
+        if (!getWorldJournal()) await createWorldJournal();
+    });
 }
 
 /**
@@ -207,6 +325,15 @@ export function diagnoseAll(): StoreDiagnosis[] {
 function requireActiveGM() {
     if (!isActiveGM())
         throw new Error(localize("downtime-dnd5e.Repair.ActiveGMOnly"));
+}
+
+/**
+ * A write Foundry skipped (a hook vetoed it, or its data doesn't validate:
+ * Foundry only logs that) fails the repair, so the GM is told.
+ */
+function requireSaved(saved: boolean): void {
+    if (!saved)
+        throw new Error(localize("downtime-dnd5e.Error.StoreWriteSkipped"));
 }
 
 async function requireActor(uuid: string): Promise<Actor> {
@@ -219,25 +346,26 @@ async function requireActor(uuid: string): Promise<Actor> {
 }
 
 /**
- * Delete one stored item that can't be read. `index` (from the diagnosis)
- * picks it among the store's stored items, and it's only deleted while it
- * still can't be read, so a readable item claiming the same key is safe.
+ * Delete one stored item that can't be read. In the world, `pageId` (from
+ * the diagnosis) picks its page among those claiming the key; it's only
+ * deleted while it still can't be read, so a readable item claiming the
+ * same key is safe.
  */
 export async function deleteRawTrackedItem(
     store: StoreRef,
     key: string,
-    index: number,
+    pageId: string | null,
 ): Promise<void> {
     requireActiveGM();
     await runExclusive(async () => {
         if (store.kind === "WORLD") {
             const { entries, decoded } = decodeWorld();
             const broken = decoded.broken.find(
-                (b) => b.index === index && b.key === key,
+                (b) => b.key === key && entries[b.index]?.page.id === pageId,
             );
             if (!broken)
                 throw new Error(localize("downtime-dnd5e.Repair.ItemNotFound"));
-            await deleteDocument(entries[broken.index]!.page);
+            requireSaved(await deleteDocument(entries[broken.index]!.page));
             return;
         }
         const actor = await requireActor(store.actorUuid);
@@ -247,7 +375,7 @@ export async function deleteRawTrackedItem(
             throw new Error(localize("downtime-dnd5e.Repair.ItemNotFound"));
         const itemsPath = `flags.${MODULE_ID}.${storeFlagKey(actor)}.items`;
         if (isStorageKey(key)) {
-            await deleteAt(actor, `${itemsPath}.${key}`);
+            requireSaved(await deleteAt(actor, `${itemsPath}.${key}`));
             return;
         }
         // A key an update path can't address: write the items without it.
@@ -260,7 +388,7 @@ export async function deleteRawTrackedItem(
                 Object.entries(items).filter(([k]) => k !== key),
             ),
         );
-        await updateDocument(actor, update);
+        requireSaved(await updateDocument(actor, update));
     });
 }
 
@@ -285,7 +413,7 @@ async function rewriteTrackedItem(
         replaceInUpdate(update, PAGE_ITEM_PATH, stored);
         // Hidden (e.g. for a requirement that can't be read): so is the page.
         if (item.hidden) update.ownership = ownership("NONE");
-        await updateDocument(entry.page, update);
+        requireSaved(await updateDocument(entry.page, update));
         return;
     }
     const actor = await requireActor(store.actorUuid);
@@ -294,7 +422,7 @@ async function rewriteTrackedItem(
         `flags.${MODULE_ID}.${storeFlagKey(actor)}.items.${item.id}`,
         stored,
     );
-    await updateDocument(actor, update);
+    requireSaved(await updateDocument(actor, update));
 }
 
 /** Read the parsed item from the raw store (works for items with quarantine). */
@@ -377,8 +505,9 @@ async function restoreWorld() {
         throw new Error(localize("downtime-dnd5e.Repair.V1Unreadable"));
     const old = getWorldJournal();
     // The new journal becomes the world's before the old one goes.
+    // (A journal Foundry doesn't create throws.)
     await createWorldJournal(report.items, report.categories);
-    await deleteDocument(old);
+    requireSaved(await deleteDocument(old));
     return { where: localize("downtime-dnd5e.V3.WorldDowntimes"), report };
 }
 
@@ -401,6 +530,6 @@ async function restoreActor(uuid: string) {
         `flags.${MODULE_ID}.${storeFlagKey(actor)}`,
         actorCollection(report),
     );
-    await updateDocument(actor, update);
+    requireSaved(await updateDocument(actor, update));
     return { where: actor.name ?? actor.uuid!, report };
 }

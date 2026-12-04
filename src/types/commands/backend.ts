@@ -22,6 +22,12 @@ export interface StoreBackend {
     /** null when the store doesn't exist (e.g. the actor was deleted). */
     load(store: StoreRef): Promise<StoreSnapshot | null>;
     commit(store: StoreRef, commit: StoreCommit): Promise<void>;
+    /**
+     * The stores with an item of this id, among the world's and its
+     * actors' (not tokens' or compendiums'). Optional: without it, an item
+     * is found only where history says it is.
+     */
+    storesWith?(itemId: Id): Promise<StoreRef[]>;
 }
 
 /** A store loaded into a unit of work: its items as loaded and as changed so far. */

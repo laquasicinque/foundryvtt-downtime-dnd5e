@@ -111,7 +111,7 @@ export const ACTION_KINDS = [
     "MACRO",
 ] as const satisfies readonly MilestoneAction["kind"][];
 
-function parseAction(
+export function parseAction(
     raw: unknown,
     path: string,
     ctx: NormalizeContext,

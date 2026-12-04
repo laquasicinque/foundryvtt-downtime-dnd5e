@@ -4,6 +4,7 @@ import type {
     Id,
     MilestoneActionKind,
     MilestoneActionResult,
+    SetEventData,
     TrackedItemData,
 } from "../../types/data";
 import { Iter } from "it-al";
@@ -20,10 +21,17 @@ export interface TrackedItemState {
     /** Folded value before display clamping. Differs only if bounds changed later. */
     rawValue: number;
     /**
-     * Highest folded value since the last SET that lowered progress (or since
-     * the start). Repeating (EVERY) milestones pay only for batches above it.
+     * Highest folded value since the last SET that restarted the count (see
+     * `restartsCount`), or since the start. Repeating (EVERY) milestones pay
+     * only for batches above it.
      */
     peak: number;
+    /**
+     * Per repeating milestone: the highest batch a firing that still stands
+     * paid for, since the count last restarted. Keeps a batch paid when its
+     * cause was reverted but the firing was kept (revertWithCause off).
+     */
+    paidThrough: Record<Id, number>;
     percent: number | null;
     completed: boolean;
     everCompleted: boolean;
@@ -87,11 +95,27 @@ export function actionResults(
     return results;
 }
 
+/**
+ * Whether a SET starts the repeating-milestone count again from its value: a
+ * GM setting progress lower. Nudges (ADJUST) down and back up don't, nor does
+ * an owner's API SET (or batches could be farmed by setting down and back
+ * up), nor one recorded by the GM's edit of the item (BOUNDS: a clamp into
+ * changed bounds).
+ */
+export function restartsCount(event: SetEventData): boolean {
+    return (
+        event.value < event.before &&
+        event.contributor.userWasGM &&
+        event.reason !== "BOUNDS"
+    );
+}
+
 export function deriveState(item: TrackedItemData): TrackedItemState {
     const events = effectiveEvents(item.history);
 
     let rawValue = 0;
     let peak = 0;
+    let paidThrough: Record<Id, number> = {};
     let completed = false;
     let everCompleted = false;
     let completedAt: number | null = null;
@@ -116,22 +140,39 @@ export function deriveState(item: TrackedItemData): TrackedItemState {
         switch (event.kind) {
             case "METHOD":
             case "ADJUST":
+                // Worked out from the value shown then, so land where the
+                // event says, even if the fold sat outside the bounds (data
+                // made without `after` only says how much it added).
+                rawValue = event.progress.relative
+                    ? rawValue + event.progress.applied
+                    : event.progress.after;
+                peak = Math.max(peak, rawValue);
+                break;
             case "LEGACY":
                 rawValue += event.progress.applied;
                 peak = Math.max(peak, rawValue);
                 break;
             case "SET":
-                rawValue = event.value;
-                // Setting progress lower starts the count again from there;
-                // nudges (ADJUST) down and back up don't.
-                peak =
-                    event.value < event.before
-                        ? event.value
-                        : Math.max(peak, event.value);
+                // An edit's clamp (BOUNDS) holds as the edit did, whatever
+                // came before it: see `SetEventData.bounds`.
+                rawValue = event.bounds
+                    ? clampProgress(rawValue, event.bounds)
+                    : event.value;
+                if (restartsCount(event)) {
+                    peak = event.value;
+                    paidThrough = {};
+                } else {
+                    peak = Math.max(peak, rawValue);
+                }
                 break;
             case "MILESTONE":
                 milestoneFires[event.milestoneId] =
                     (milestoneFires[event.milestoneId] ?? 0) + 1;
+                if (event.batchAt !== undefined)
+                    paidThrough[event.milestoneId] = Math.max(
+                        paidThrough[event.milestoneId] ?? event.batchAt,
+                        event.batchAt,
+                    );
                 for (const action of event.actions) {
                     if (action.status === "APPLIED") {
                         applyAction(action.kind, event.timestamp);
@@ -174,6 +215,7 @@ export function deriveState(item: TrackedItemData): TrackedItemState {
         value,
         rawValue,
         peak,
+        paidThrough,
         percent: percentOf(value, item.progress.target),
         completed,
         everCompleted,

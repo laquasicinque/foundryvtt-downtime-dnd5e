@@ -7,6 +7,7 @@ import {
     planImport,
 } from "../../../model/storage/exchange";
 import type { V1MigrationContext } from "../../../model/storage/migrate/v1";
+import { parseTrackedItem } from "../../../model/storage/normalize/item";
 import { counterIds, item } from "../../helpers/fixtures";
 import { HistoryBuilder } from "../../helpers/HistoryBuilder";
 import type {
@@ -223,5 +224,149 @@ describe("planImport", () => {
             actions: [{ actionId: "a", status: "APPLIED", ...cleared }],
         });
         expect(approval).toMatchObject({ kind: "APPROVAL", result: cleared });
+    });
+
+    it("marks what ran there as imported, and fails what was still held there", () => {
+        const held = {
+            action: {
+                id: "grant",
+                kind: "GRANT_ITEM" as const,
+                sourceUuid: "Item.sword",
+                quantity: 1,
+                recipient: { type: "TRIGGERING_ACTOR" as const },
+            },
+            triggeringActorUuid: "Actor.exporter",
+            recipientUuids: ["Actor.exporter"],
+        };
+        const history = new HistoryBuilder()
+            .method("e1", 5)
+            .milestone("m1", "ms1", "e1", [
+                {
+                    actionId: "macro",
+                    kind: "MACRO",
+                    undoMacroUuid: "Macro.undo",
+                },
+                {
+                    actionId: "grant",
+                    kind: "GRANT_ITEM",
+                    status: "PENDING_APPROVAL",
+                    held,
+                },
+                {
+                    actionId: "decided",
+                    kind: "GRANT_ITEM",
+                    status: "PENDING_APPROVAL",
+                    held: {
+                        ...held,
+                        action: { ...held.action, id: "decided" },
+                    },
+                },
+            ])
+            .approval("ap", "m1", "decided", true, {
+                kind: "GRANT_ITEM",
+            }).events;
+        const plan = planImport(
+            { items: [item({ history })], categories: [] },
+            [],
+            [],
+            counterIds("new"),
+        );
+        const [, milestone, approval] = plan.create[0]!.history;
+        expect(milestone).toMatchObject({
+            actions: [
+                { actionId: "macro", status: "APPLIED", imported: true },
+                {
+                    actionId: "grant",
+                    status: "FAILED",
+                    message: { key: "downtime-dnd5e.Import.HeldNotRun" },
+                    imported: true,
+                },
+                // Decided there: its approval has the result.
+                {
+                    actionId: "decided",
+                    status: "PENDING_APPROVAL",
+                    imported: true,
+                },
+            ],
+        });
+        expect(
+            milestone?.kind === "MILESTONE" &&
+                milestone.actions.some((a) => "held" in a),
+        ).toBe(false);
+        expect(approval).toMatchObject({
+            result: { status: "APPLIED", imported: true },
+        });
+        // Stored and read back, it stays marked.
+        const read = parseTrackedItem(structuredClone(plan.create[0]), {
+            randomId: counterIds("read"),
+            t,
+        });
+        expect(read.value?.history[1]).toMatchObject({
+            actions: [
+                { imported: true },
+                { imported: true },
+                { imported: true },
+            ],
+        });
+    });
+
+    it("drops the actions named as having made the item or its adjustments", () => {
+        const cause = {
+            store: { kind: "WORLD" as const },
+            itemId: "maker",
+            milestoneEventId: "m1",
+            actionId: "a",
+        };
+        const history = new HistoryBuilder()
+            .adjust("adj", 1)
+            .events.map((event) => ({ ...event, cause }));
+        const plan = planImport(
+            {
+                items: [item({ history, createdBy: cause })],
+                categories: [],
+            },
+            [],
+            [],
+            counterIds("new"),
+        );
+        expect(plan.create[0]).not.toHaveProperty("createdBy");
+        expect(plan.create[0]!.history[0]).not.toHaveProperty("cause");
+    });
+
+    it("keeps every item when the file repeats an id; references mean the first", () => {
+        const plan = planImport(
+            {
+                items: [
+                    item({ id: "x", name: "First" }),
+                    item({
+                        id: "x",
+                        name: "Second",
+                        requirements: [needs("x")],
+                    }),
+                    item({ id: "y", requirements: [needs("x")] }),
+                ],
+                categories: [
+                    { id: "c", name: "Training", description: "" },
+                    { id: "c", name: "Crafting", description: "" },
+                ],
+            },
+            [],
+            [],
+            counterIds("new"),
+        );
+        expect(plan.create.map((i) => [i.id, i.name])).toEqual([
+            ["x", "First"],
+            ["new1", "Second"],
+            ["y", "Train Smith's Tools"],
+        ]);
+        // The second x's reference to its own id stays its own.
+        expect(plan.create[1]!.requirements[0]!.test).toMatchObject({
+            ref: { id: "new1" },
+        });
+        expect(plan.create[2]!.requirements[0]!.test).toMatchObject({
+            ref: { id: "x" },
+        });
+        expect(plan.renamed).toEqual({});
+        expect(plan.destCategories?.map((c) => c.name)).toEqual(["Training"]);
     });
 });

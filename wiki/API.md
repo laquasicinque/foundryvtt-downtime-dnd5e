@@ -152,15 +152,19 @@ Hooks.once("downtime-dnd5e.registerActivityAdapters", (registry) => {
         options(activity, actor) {    // each way it can roll; [] = not rollable
             return [{
                 label: activity.name,
-                roll: async () => {
-                    const [roll] = (await activity.rollSomething()) ?? [];
+                // `marker`: spread it into the dnd5e roll config.
+                roll: async (marker) => {
+                    const [roll] = (await activity.rollSomething({ ...marker })) ?? [];
                     return roll ? { roll, rolled: { kind: "CUSTOM", key: activity.id, label: activity.name }, dc: null } : null;
                 },
+                forwardsMarker: true,         // roll() passes `marker` to dnd5e
             }];
         },
     });
 });
 ```
+
+The roll carrying `marker` has its message attached to the downtime card. Without `forwardsMarker`, the actor's rolls made during `roll()` are held back until it returns; the one it returns is attached and the others post as usual.
 
 Rolls that go through dnd5e's roll pipeline are attached to the downtime chat card instead of posting their own message.
 

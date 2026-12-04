@@ -29,9 +29,11 @@ import {
     ownActorFlags,
     worldActors,
 } from "../foundry/actors";
-import { updateDocument } from "../foundry/documents";
+import { replaceInUpdate, updateDocument } from "../foundry/documents";
+import { onHook } from "../foundry/hooks";
 import { localize, localizeText } from "../foundry/i18n";
 import { localized } from "../lib/text";
+import { isRecord } from "../lib/values";
 import { macroByName } from "../foundry/macros";
 import { notifyInfo, notifyWarn } from "../foundry/notifications";
 import { getSetting } from "../foundry/settings";
@@ -92,16 +94,51 @@ export function migrateV1Data(
     const ctx = migrationContext(actor);
     const report: MigrationReport = { items: [], categories: [], issues: [] };
     const seen = new Set<string>();
-    for (const raw of Array.isArray(rawItems) ? rawItems : []) {
-        const source = upgradePreV1(raw, ctx.randomId);
-        const result = migrateV1Item(source, ctx);
+    /**
+     * A record the conversion fails on is left out and reported, rather
+     * than failing the whole store (its V1 data is kept as it was).
+     */
+    const convert = <T>(raw: unknown, path: string, fn: () => T): T | null => {
+        try {
+            return fn();
+        } catch (error) {
+            report.issues.push({
+                itemId:
+                    isRecord(raw) && typeof raw.id === "string" ? raw.id : null,
+                issue: {
+                    severity: "fatal",
+                    path,
+                    message: localized("downtime-dnd5e.Data.V1RecordFailed", {
+                        error:
+                            error instanceof Error
+                                ? error.message
+                                : String(error),
+                    }),
+                },
+            });
+            return null;
+        }
+    };
+    const rawItemList: unknown[] = Array.isArray(rawItems) ? rawItems : [];
+    for (const [index, raw] of rawItemList.entries()) {
+        const converted = convert(raw, `items[${index}]`, () => {
+            const source = upgradePreV1(raw, ctx.randomId);
+            const result = migrateV1Item(source, ctx);
+            return {
+                result,
+                matches:
+                    !result.value || migratedValueMatches(result.value, source),
+            };
+        });
+        if (!converted) continue;
+        const { result, matches } = converted;
         const itemId = result.value?.id ?? null;
         for (const issue of result.issues)
             report.issues.push({ itemId, issue });
         if (!result.value) continue;
         if (seen.has(result.value.id)) result.value.id = ctx.randomId();
         seen.add(result.value.id);
-        if (!migratedValueMatches(result.value, source)) {
+        if (!matches) {
             report.issues.push({
                 itemId,
                 issue: {
@@ -113,9 +150,14 @@ export function migrateV1Data(
         }
         report.items.push(result.value);
     }
-    for (const raw of Array.isArray(rawCategories) ? rawCategories : []) {
-        const result = migrateV1Category(raw, ctx.randomId, ctx.t);
-        if (result.value) report.categories.push(result.value);
+    const rawCategoryList: unknown[] = Array.isArray(rawCategories)
+        ? rawCategories
+        : [];
+    for (const [index, raw] of rawCategoryList.entries()) {
+        const result = convert(raw, `categories[${index}]`, () =>
+            migrateV1Category(raw, ctx.randomId, ctx.t),
+        );
+        if (result?.value) report.categories.push(result.value);
     }
     return report;
 }
@@ -207,12 +249,43 @@ export function logIssues(where: string, issues: MigrationReport["issues"]) {
     return serious.length;
 }
 
+/** V1 world data (items or categories) exists, migrated or not. */
+export function worldHasV1Data(): boolean {
+    const nonEmpty = (value: unknown) =>
+        Array.isArray(value) && value.length > 0;
+    return (
+        nonEmpty(getSetting(CONSTANTS.SETTINGS.worldActivities)) ||
+        nonEmpty(getSetting(CONSTANTS.SETTINGS.worldCategories))
+    );
+}
+
 /**
  * GM, on ready. Idempotent. Runs in the GM's command queue, so no command
  * writes a store while it's being migrated.
  */
 export function runMigration(): Promise<void> {
     return runExclusive(migrateStores);
+}
+
+/**
+ * Run the migration again whenever this client becomes the active GM (a GM
+ * leaving, or one joining or changing role): another GM may have left it
+ * unfinished, or never run it.
+ */
+export function resumeMigrationWhenActiveGM(): void {
+    let active = isActiveGM();
+    const check = async () => {
+        const wasActive = active;
+        active = isActiveGM();
+        if (!active || wasActive) return;
+        try {
+            await runMigration();
+        } catch (error) {
+            Logger.error("V3 migration failed", false, error);
+        }
+    };
+    onHook("userConnected", () => void check());
+    onHook("updateUser", () => void check());
 }
 
 /**
@@ -271,10 +344,19 @@ export async function migrateStores(): Promise<void> {
                     legacy.categories,
                     actor,
                 );
-                await updateDocument(actor, {
-                    [`flags.${CONSTANTS.MODULE_ID}.${CONSTANTS.FLAGS.store}`]:
-                        actorCollection(report),
-                });
+                // Replaces the store whole: if two GMs' runs ever overlap, the
+                // last one wins rather than their histories merging.
+                const update: Record<string, unknown> = {};
+                replaceInUpdate(
+                    update,
+                    `flags.${CONSTANTS.MODULE_ID}.${storeFlagKey(actor)}`,
+                    actorCollection(report),
+                );
+                // Skipped by Foundry: not migrated (its V1 data stays as it was).
+                if (!(await updateDocument(actor, update)))
+                    throw new Error(
+                        localize("downtime-dnd5e.Error.StoreWriteSkipped"),
+                    );
                 return report;
             },
         );

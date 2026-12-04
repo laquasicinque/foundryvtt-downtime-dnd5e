@@ -16,9 +16,15 @@
         worldActors,
         type Actor,
     } from "../../foundry/actors";
+    import { CONSTANTS } from "../../constants";
+    import {
+        touchesJournal,
+        updateTouchesFlags,
+    } from "../../foundry/documents";
     import { offHook, onHook } from "../../foundry/hooks";
     import { isGMUser } from "../../foundry/users";
     import { getTrackedItemsSync } from "../../runtime/api";
+    import { getWorldJournal } from "../../runtime/stores";
     import { hasOwnV3Store, legacyActorData } from "../../runtime/migration";
     import { resolveApproval } from "../approvals";
     import { eventDelta, formatDate } from "../describe";
@@ -27,16 +33,22 @@
 
     const HOOKS = [
         "createActor",
-        "updateActor",
         "deleteActor",
-        "updateActorDelta",
         // Unlinked tokens hold their own stores.
         "createToken",
-        "updateToken",
         "deleteToken",
         // The world journal being created or replaced.
         "createJournalEntry",
         "deleteJournalEntry",
+    ] as const;
+    /** Only changes to an actor's name or downtime data count (not hit points, token moves …). */
+    const UPDATE_HOOKS = [
+        "updateActor",
+        "updateActorDelta",
+        "updateToken",
+    ] as const;
+    /** Only the world journal's pages count. */
+    const PAGE_HOOKS = [
         "createJournalEntryPage",
         "updateJournalEntryPage",
         "deleteJournalEntryPage",
@@ -55,7 +67,20 @@
                 version++;
             }, 50);
         };
-        const ids = HOOKS.map((hook) => [hook, onHook(hook, bump)] as const);
+        const onUpdate = (_doc: unknown, changes?: unknown) => {
+            if (updateTouchesFlags(changes, CONSTANTS.MODULE_ID)) bump();
+        };
+        const onPage = (doc: unknown) => {
+            const journalId = getWorldJournal()?.id;
+            if (journalId && touchesJournal(doc, journalId)) bump();
+        };
+        const ids = [
+            ...HOOKS.map((hook) => [hook, onHook(hook, bump)] as const),
+            ...UPDATE_HOOKS.map(
+                (hook) => [hook, onHook(hook, onUpdate)] as const,
+            ),
+            ...PAGE_HOOKS.map((hook) => [hook, onHook(hook, onPage)] as const),
+        ];
         return () => {
             for (const [hook, id] of ids) offHook(hook, id);
             if (timer !== null) window.clearTimeout(timer);

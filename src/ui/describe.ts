@@ -199,7 +199,9 @@ export function eventDelta(event: AnyHistoryEvent): string {
             data.progress.requested !== data.progress.applied
                 ? ` ${localize("downtime-dnd5e.Card.OfRequested", { requested: signed(data.progress.requested) })}`
                 : "";
-        return `${signed(data.progress.applied)}${clamped} → ${data.progress.after}`;
+        // Stored without `after` (see ProgressDelta.relative): only the change is known.
+        const after = data.progress.relative ? "" : ` → ${data.progress.after}`;
+        return `${signed(data.progress.applied)}${clamped}${after}`;
     }
     if (data.kind === "SET") return `→ ${data.value}`;
     return "";

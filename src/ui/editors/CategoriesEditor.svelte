@@ -13,10 +13,10 @@
 
     const { store, categories, sheet }: Props = $props();
 
-    // The editor works on a snapshot taken when it opens.
-    let draft = $state<CategoryData[]>(
-        untrack(() => structuredClone(categories)),
-    );
+    // The editor works on a snapshot taken when it opens, and saves only
+    // what changed here since (so changes made elsewhere meanwhile stay).
+    const original = untrack(() => structuredClone(categories));
+    let draft = $state<CategoryData[]>(structuredClone(original));
     let saving = $state(false);
 
     function add() {
@@ -41,6 +41,7 @@
             // Stay open on failure so the edits aren't lost (the warning says why).
             const saved = await saveCategories(
                 store,
+                original,
                 $state.snapshot(draft) as CategoryData[],
             );
             if (saved) await sheet.close();

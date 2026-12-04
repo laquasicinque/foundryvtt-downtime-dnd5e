@@ -9,7 +9,7 @@ import { type Actor, actorDocument } from "../foundry/actors";
 import { callHook } from "../foundry/hooks";
 import { Logger } from "../foundry/Logger";
 import { ActivityAdapterRegistry } from "../model/ActivityAdapterRegistry";
-import type { RollLike } from "../types/rolls";
+import type { RollLike, RollMarker } from "../types/rolls";
 import type {
     ActivityRollOption,
     ActivityRollResult,
@@ -57,13 +57,16 @@ const checkAdapter = {
         const option = (
             label: string,
             rolled: ActivityRollResult["rolled"],
-            roll: () => Promise<RollLike[] | null | undefined>,
+            roll: (
+                marker: RollMarker,
+            ) => Promise<RollLike[] | null | undefined>,
         ): ActivityRollOption => ({
             label,
-            roll: async () => {
-                const [first] = (await roll()) ?? [];
+            roll: async (marker) => {
+                const [first] = (await roll(marker)) ?? [];
                 return first ? { roll: first, rolled, dc } : null;
             },
+            forwardsMarker: true,
         });
 
         if (associated.length) {
@@ -79,10 +82,11 @@ const checkAdapter = {
                                 label: skillLabel(key),
                                 activityName: activity.name,
                             },
-                            () =>
+                            (marker) =>
                                 actor.rollSkill({
                                     ...baseConfig(ability),
                                     skill: key,
+                                    ...marker,
                                 }),
                         ),
                     ];
@@ -104,7 +108,7 @@ const checkAdapter = {
                                 toolItemName: ownTool.name,
                             }),
                         },
-                        () =>
+                        (marker) =>
                             actor.rollToolCheck({
                                 ...baseConfig(ability),
                                 tool: key,
@@ -113,6 +117,7 @@ const checkAdapter = {
                                     prof: ownTool.system.prof,
                                     item: ownTool,
                                 }),
+                                ...marker,
                             }),
                     ),
                 ];
@@ -129,8 +134,12 @@ const checkAdapter = {
                     label: abilityLabel(ability),
                     activityName: activity.name,
                 },
-                () =>
-                    actor.rollAbilityCheck({ ...baseConfig(ability), ability }),
+                (marker) =>
+                    actor.rollAbilityCheck({
+                        ...baseConfig(ability),
+                        ability,
+                        ...marker,
+                    }),
             ),
         ];
     },
@@ -146,11 +155,12 @@ const saveAdapter = {
         const dc = finiteOrNull(save.dc?.value);
         return [...(save.ability ?? [])].map((ability) => ({
             label: saveLabel(ability),
-            roll: async () => {
+            roll: async (marker: RollMarker) => {
                 const [first] =
                     (await actor.rollSavingThrow({
                         ability,
                         ...(dc !== null && { target: dc }),
+                        ...marker,
                     })) ?? [];
                 return first
                     ? {
@@ -165,6 +175,7 @@ const saveAdapter = {
                       }
                     : null;
             },
+            forwardsMarker: true,
         }));
     },
 };
@@ -178,8 +189,9 @@ const utilityAdapter = {
         return [
             {
                 label,
-                roll: async () => {
-                    const [first] = (await activity.rollFormula!()) ?? [];
+                roll: async (marker: RollMarker) => {
+                    // dnd5e deep-clones `config`, keeping the marker.
+                    const [first] = (await activity.rollFormula!(marker)) ?? [];
                     return first
                         ? {
                               roll: first,
@@ -193,6 +205,7 @@ const utilityAdapter = {
                           }
                         : null;
                 },
+                forwardsMarker: true,
             },
         ];
     },

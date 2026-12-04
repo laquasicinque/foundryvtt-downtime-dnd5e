@@ -4,7 +4,11 @@
  * makes that cheap. Components render from `items` / `categories` / `groups`.
  */
 import type { Category } from "../domain/Category";
-import { touchesActor, touchesJournal } from "../foundry/documents";
+import {
+    tokenUpdateTouchesActor,
+    touchesActor,
+    touchesJournal,
+} from "../foundry/documents";
 import { offHook, onHook } from "../foundry/hooks";
 import type { TrackedItem } from "../domain/TrackedItem";
 import {
@@ -38,7 +42,8 @@ const JOURNAL_HOOKS = [
 
 /**
  * Run `onChange` whenever a document the store is read from changes: the
- * actor, its token, items and effects; or the world journal and its pages.
+ * actor, its token (its actor data, not where it is), items and effects; or
+ * the world journal and its pages.
  * Returns the unsubscribe function (use in $effect).
  */
 export function watchStore(ref: StoreRef, onChange: () => void): () => void {
@@ -51,7 +56,13 @@ export function watchStore(ref: StoreRef, onChange: () => void): () => void {
         (hook) =>
             [
                 hook,
-                onHook(hook, (doc: unknown) => {
+                onHook(hook, (doc: unknown, changes?: unknown) => {
+                    // Token moves and the like don't change its actor.
+                    if (
+                        hook === "updateToken" &&
+                        !tokenUpdateTouchesActor(changes)
+                    )
+                        return;
                     if (isRelevant(doc)) onChange();
                 }),
             ] as const,

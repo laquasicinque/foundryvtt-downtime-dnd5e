@@ -77,8 +77,16 @@ export function openTransfer(
               : store.actorUuid.replaceAll(".", "-");
     const dest = options.dest ?? null;
     const mode = options.mode ?? "MOVE";
-    // The same transfer again brings its window to the front (keeping its choices).
-    const id = `${CONSTANTS.MODULE_ID}-transfer-${key(item.store)}-${item.id}-${mode}-${key(dest)}`;
+    const placement = options.placement ?? null;
+    // Ids from stored data, made safe for an element id.
+    const part = (value: string | null, none: string) =>
+        value === null ? none : value.replace(/[^A-Za-z0-9_-]/g, "-");
+    const at = placement
+        ? `${part(placement.categoryId, "none")}-${part(placement.beforeId, "end")}`
+        : "any";
+    // The same transfer again (to the same place) brings its window to the
+    // front, keeping its choices; a drop elsewhere opens its own.
+    const id = `${CONSTANTS.MODULE_ID}-transfer-${key(item.store)}-${item.id}-${mode}-${key(dest)}-${at}`;
     showApplication(
         id,
         () =>
@@ -89,7 +97,7 @@ export function openTransfer(
                 itemName: item.name,
                 dest,
                 mode,
-                placement: options.placement ?? null,
+                placement,
             } as never),
     );
 }

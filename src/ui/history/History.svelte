@@ -7,7 +7,12 @@
      * approve and revert; players see only their own contributions.
      * Notes are GM-only.
      */
-    import { isOwnedByCurrentUser, worldActors } from "../../foundry/actors";
+    import {
+        actorFromUuidSync,
+        isOwnedByCurrentUser,
+    } from "../../foundry/actors";
+    import { offHook, onHook } from "../../foundry/hooks";
+    import { isRecord } from "../../lib/values";
     import { promptText } from "../../foundry/dialogs";
     import { notifyWarn } from "../../foundry/notifications";
     import {
@@ -25,6 +30,7 @@
     } from "../../model/views/historyView";
     import type { RevertPlan } from "../../types/revert";
     import { latestProgressEvent } from "../../model/rules/revert";
+    import { isEditSet } from "../../model/rules/events";
     import type { Id, StoreRef, TrackedItemData } from "../../types/data";
     import { blockerReasons, revertLatest } from "../actions";
     import { resolveApproval } from "../approvals";
@@ -45,15 +51,38 @@
         storeState.items.find((i) => i.id === itemId) ?? null,
     );
 
-    const viewer: HistoryViewer = {
-        userId: currentUserId(),
-        ownedActorUuids: new Set(
-            worldActors()
-                .filter(isOwnedByCurrentUser)
-                .map((a) => a.uuid!),
-        ),
-        isGM,
+    /** This user owns the actor (a world actor, or an unlinked token's). */
+    const ownsActor = (uuid: string) => {
+        const actor = actorFromUuidSync(uuid);
+        return actor !== null && isOwnedByCurrentUser(actor);
     };
+    // Ownership changes don't touch the store: check again when one happens.
+    let ownershipChanges = $state(0);
+    $effect(() => {
+        if (isGM) return;
+        const id = onHook("updateActor", (_doc: unknown, changes?: unknown) => {
+            if (isRecord(changes) && "ownership" in changes) ownershipChanges++;
+        });
+        return () => offHook("updateActor", id);
+    });
+    /** Contributions from the actors this user owns count as theirs. */
+    const viewer = $derived.by((): HistoryViewer => {
+        void ownershipChanges;
+        const contributors = new Set(
+            isGM || !item
+                ? []
+                : (item.data as TrackedItemData).history.flatMap((event) =>
+                      event.contributor.actorUuid
+                          ? [event.contributor.actorUuid]
+                          : [],
+                  ),
+        );
+        return {
+            userId: currentUserId(),
+            ownedActorUuids: new Set([...contributors].filter(ownsActor)),
+            isGM,
+        };
+    });
     const names = contributorNames;
 
     let tab = $state<"events" | "contributions">("events");
@@ -394,6 +423,14 @@
                                                         },
                                                     )}</span
                                                 >{/if}
+                                        {:else if isEditSet(event.data) && !event.isReverted}
+                                            <!-- Off the revert stack: say why there's no Revert. -->
+                                            <i
+                                                class="fas fa-circle-info detail"
+                                                title={localize(
+                                                    "downtime-dnd5e.Error.EditNotRevertable",
+                                                )}
+                                            ></i>
                                         {/if}
                                     </div>
                                 {/if}

@@ -85,6 +85,8 @@ declare namespace Dnd5e.v6 {
         target?: number;
         /** Extra parts, e.g. an activity's bonus. */
         rolls?: { parts: string[] }[];
+        /** This module's roll marker (`RollMarker`); dnd5e copies unknown keys into the hooks' config. */
+        downtimeDnd5eRoll?: string;
     }
 
     /** dnd5e's roll methods resolve to the rolls, or null if cancelled. */
@@ -124,6 +126,7 @@ declare namespace Dnd5e.v6 {
         rollSavingThrow(config: {
             ability: AbilityKey;
             target?: number;
+            downtimeDnd5eRoll?: string;
         }): Rolls;
     }
 

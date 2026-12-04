@@ -1,7 +1,9 @@
 import type {
+    ActionCause,
     BandSnapshot,
     Contributor,
     EventBaseData,
+    HeldAction,
     HistoryEventData,
     ItemLocation,
     StoreRef,
@@ -33,7 +35,7 @@ import {
 } from "./fields";
 import { InvalidRecord } from "./InvalidRecord";
 import { METHOD_KINDS, parseCountsAs } from "./methods";
-import { ACTION_KINDS } from "./milestones";
+import { ACTION_KINDS, parseAction } from "./milestones";
 import { localized } from "../../../lib/text";
 import { isRecord } from "../../../lib/values";
 
@@ -73,14 +75,25 @@ function parseProgressDelta(
     ctx: NormalizeContext,
 ): ProgressDelta {
     const o = obj(raw, path);
-    // `applied` is the only field the fold reads; it must be valid.
+    // `applied` must be valid. Without `after` (data made by hand), the
+    // change is only relative: the fold adds `applied` (see `ProgressDelta`).
     const applied = num(o, "applied", path, ctx);
-    const before = num(o, "before", path, ctx, 0);
+    const after = nullableNum(o, "after", path, ctx);
+    const before = num(
+        o,
+        "before",
+        path,
+        ctx,
+        after === null ? 0 : after - applied,
+    );
     return {
         applied,
         requested: num(o, "requested", path, ctx, applied),
         before,
-        after: num(o, "after", path, ctx, before + applied),
+        after: after ?? before + applied,
+        ...((after === null || o.relative === true) && {
+            relative: true as const,
+        }),
     };
 }
 
@@ -158,9 +171,11 @@ function parseActionResult(
     const adjustedPath = join(path, "adjustedEvent");
     // Optional (older data has none).
     const undoMacroUuid = nullableStr(o, "undoMacroUuid", path, ctx);
+    const actionId = requiredStr(o, "actionId", path);
+    const kind = oneOf(o, "kind", ACTION_KINDS, path, ctx);
     return {
-        actionId: requiredStr(o, "actionId", path),
-        kind: oneOf(o, "kind", ACTION_KINDS, path, ctx),
+        actionId,
+        kind,
         status: oneOf(
             o,
             "status",
@@ -181,7 +196,98 @@ function parseActionResult(
             : null,
         recipientUuids: strList(o, "recipientUuids", path, ctx),
         ...(undoMacroUuid && { undoMacroUuid }),
+        ...parseHeldAction(o.held, join(path, "held"), ctx, actionId, kind),
+        ...(o.imported === true && { imported: true as const }),
     };
+}
+
+/**
+ * A held action's optional snapshot (see `HeldAction`). Older data has
+ * none; one that's unreadable, or isn't of the action it's held for, is
+ * dropped, and approving the action then works as for older data.
+ */
+function parseHeldAction(
+    raw: unknown,
+    path: string,
+    ctx: NormalizeContext,
+    actionId: string,
+    kind: MilestoneActionResult["kind"],
+): { held?: HeldAction } {
+    if (raw === undefined || raw === null) return {};
+    try {
+        const o = obj(raw, path);
+        const actionPath = join(path, "action");
+        const action = parseAction(
+            o.action,
+            actionPath,
+            ctx,
+            ctx.parseTemplate ??
+                ((_raw, templatePath) =>
+                    fail(
+                        templatePath,
+                        "downtime-dnd5e.Data.HeldActionMismatch",
+                    )),
+        );
+        if (action.id !== actionId || action.kind !== kind)
+            fail(actionPath, "downtime-dnd5e.Data.HeldActionMismatch");
+        return {
+            held: {
+                action,
+                triggeringActorUuid: nullableStr(
+                    o,
+                    "triggeringActorUuid",
+                    path,
+                    ctx,
+                ),
+                recipientUuids: strList(o, "recipientUuids", path, ctx),
+                ...(action.kind === "ADJUST_PROGRESS" &&
+                    o.target !== undefined && {
+                        target: isRecord(o.target)
+                            ? parseItemLocation(
+                                  o.target,
+                                  join(path, "target"),
+                                  ctx,
+                              )
+                            : null,
+                    }),
+            },
+        };
+    } catch (error) {
+        if (!(error instanceof InvalidRecord)) throw error;
+        repaired(ctx, path, "downtime-dnd5e.Data.DroppedHeldAction", {
+            value: describe(raw),
+        });
+        return {};
+    }
+}
+
+/**
+ * A MILESTONE event's action results, one per action: a second result for
+ * the same action can't be told apart from the first, so it's dropped.
+ */
+function parseActionResults(
+    raw: Record<string, unknown>,
+    path: string,
+    ctx: NormalizeContext,
+): MilestoneActionResult[] {
+    const actionsPath = join(path, "actions");
+    const seen = new Set<string>();
+    const results: MilestoneActionResult[] = [];
+    list(raw, "actions", path, ctx).forEach((entry, i) => {
+        const result = parseActionResult(entry, join(actionsPath, i), ctx);
+        if (seen.has(result.actionId)) {
+            repaired(
+                ctx,
+                join(actionsPath, i),
+                "downtime-dnd5e.Data.DroppedDuplicateAction",
+                { id: result.actionId },
+            );
+            return;
+        }
+        seen.add(result.actionId);
+        results.push(result);
+    });
+    return results;
 }
 
 /**
@@ -211,6 +317,27 @@ function parseMilestoneSnapshot(
     };
 }
 
+/** `SetEventData.bounds`; dropped (the fold then sets the value) if unreadable. */
+function parseSetBounds(
+    raw: unknown,
+    path: string,
+    ctx: NormalizeContext,
+): { bounds?: { min: number | null; max: number | null } } {
+    if (raw === undefined || raw === null) return {};
+    if (!isRecord(raw)) {
+        repaired(ctx, path, "downtime-dnd5e.Data.ReplacedWithNull", {
+            value: describe(raw),
+        });
+        return {};
+    }
+    return {
+        bounds: {
+            min: nullableNum(raw, "min", path, ctx),
+            max: nullableNum(raw, "max", path, ctx),
+        },
+    };
+}
+
 export function parseStoreRef(
     raw: unknown,
     path: string,
@@ -220,6 +347,36 @@ export function parseStoreRef(
     const kind = oneOf(o, "kind", ["ACTOR", "WORLD"], path, ctx);
     if (kind === "WORLD") return { kind };
     return { kind, actorUuid: requiredStr(o, "actorUuid", path) };
+}
+
+/**
+ * The optional record of the milestone action that made something (an
+ * ADJUST event, an added tracked item). Older data has none; an unreadable
+ * one is dropped, so a revert treats it like older data.
+ */
+export function parseActionCause(
+    raw: unknown,
+    path: string,
+    ctx: NormalizeContext,
+): { cause?: ActionCause } {
+    if (raw === undefined || raw === null) return {};
+    try {
+        const o = obj(raw, path);
+        return {
+            cause: {
+                store: parseStoreRef(o.store, join(path, "store"), ctx),
+                itemId: requiredStr(o, "itemId", path),
+                milestoneEventId: requiredStr(o, "milestoneEventId", path),
+                actionId: requiredStr(o, "actionId", path),
+            },
+        };
+    } catch (error) {
+        if (!(error instanceof InvalidRecord)) throw error;
+        repaired(ctx, path, "downtime-dnd5e.Data.DroppedActionCause", {
+            value: describe(raw),
+        });
+        return {};
+    }
 }
 
 function parseItemLocation(
@@ -318,22 +475,28 @@ function parseEvent(
                     join(path, "progress"),
                     ctx,
                 ),
+                ...parseActionCause(o.cause, join(path, "cause"), ctx),
             };
-        case "SET":
+        case "SET": {
+            const reason = oneOf(
+                o,
+                "reason",
+                ["MIGRATION", "API", "MANUAL", "IMPORT", "BOUNDS"],
+                path,
+                ctx,
+                "MANUAL",
+            );
             return {
                 ...base,
                 kind,
-                reason: oneOf(
-                    o,
-                    "reason",
-                    ["MIGRATION", "API", "MANUAL", "IMPORT"],
-                    path,
-                    ctx,
-                    "MANUAL",
-                ),
+                reason,
                 value: num(o, "value", path, ctx),
                 before: num(o, "before", path, ctx, 0),
+                // Only an edit's SET clamps (see SetEventData.bounds).
+                ...(reason === "BOUNDS" &&
+                    parseSetBounds(o.bounds, join(path, "bounds"), ctx)),
             };
+        }
         case "LEGACY":
             return {
                 ...base,
@@ -347,20 +510,19 @@ function parseEvent(
                 ),
             };
         case "MILESTONE": {
-            const actionsPath = join(path, "actions");
+            const batchAt = nullableNum(o, "batchAt", path, ctx);
             return {
                 ...base,
                 kind,
                 milestoneId: requiredStr(o, "milestoneId", path),
                 causeEventId: requiredStr(o, "causeEventId", path),
-                actions: list(o, "actions", path, ctx).map((a, i) =>
-                    parseActionResult(a, join(actionsPath, i), ctx),
-                ),
+                actions: parseActionResults(o, path, ctx),
                 ...parseMilestoneSnapshot(
                     o.milestone,
                     join(path, "milestone"),
                     ctx,
                 ),
+                ...(batchAt !== null && { batchAt }),
             };
         }
         case "APPROVAL": {

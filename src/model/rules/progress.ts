@@ -5,7 +5,10 @@ import type {
 } from "../../types/data";
 
 /** Clamp `value` into the item's bounds. null bounds are unbounded. */
-export function clampProgress(value: number, config: ProgressConfig): number {
+export function clampProgress(
+    value: number,
+    config: Pick<ProgressConfig, "min" | "max">,
+): number {
     let result = value;
     if (config.max !== null && result > config.max) result = config.max;
     if (config.min !== null && result < config.min) result = config.min;

@@ -4,6 +4,7 @@
  * "ABILITY" progression whose `ability` field held an ability, a skill or a
  * `tool-…` key; anything else was a simple +1 counter.
  */
+import { isRecord } from "../../../lib/values";
 
 const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
 const SKILLS = [
@@ -85,8 +86,9 @@ function upgrade(item: Raw, randomId: () => string): Raw {
                 break;
         }
     }
-    const changes = Array.isArray(item.changes) ? (item.changes as Raw[]) : [];
-    for (const entry of changes) entry.id ||= randomId();
+    const changes: unknown[] = Array.isArray(item.changes) ? item.changes : [];
+    // Entries that aren't objects are left for the migration to set aside.
+    for (const entry of changes) if (isRecord(entry)) entry.id ||= randomId();
     item.schemaVersion = 1;
     return item;
 }

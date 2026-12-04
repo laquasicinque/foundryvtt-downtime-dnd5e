@@ -1,16 +1,40 @@
 import { MilestoneEvent } from "../domain/HistoryEvent";
 import type { TrackedItem } from "../domain/TrackedItem";
-import { approvalCandidates } from "../model/views/methodCard";
-import type { Id, TrackedItemData } from "../types/data";
+import {
+    approvalCandidates,
+    describeHeldAction,
+} from "../model/views/methodCard";
+import type { HeldAction, Id, TrackedItemData } from "../types/data";
 import { isPlayerCharacter } from "../dnd5e/actors";
-import { actorFromUuid, worldActors } from "../foundry/actors";
+import {
+    actorFromUuid,
+    actorFromUuidSync,
+    worldActors,
+} from "../foundry/actors";
 import { pickMany } from "../foundry/dialogs";
+import { documentSummarySync } from "../foundry/documents";
 import { localize } from "../foundry/i18n";
 import { notifyWarn } from "../foundry/notifications";
+import { getTrackedItemSync } from "../runtime/api";
 
 /** Player characters, offered when a GM_PICKS action has no eligible candidates. */
 function playerCharacters() {
     return worldActors().filter(isPlayerCharacter);
+}
+
+/** What a held action will do once approved, for the GM (see `describeHeldAction`). */
+export function heldActionText(held: HeldAction): string | null {
+    return describeHeldAction(
+        held,
+        {
+            document: (uuid) => documentSummarySync(uuid)?.name ?? null,
+            actor: (uuid) => actorFromUuidSync(uuid)?.name ?? null,
+            item: (location) =>
+                getTrackedItemSync(location.store, location.itemId)?.name ??
+                null,
+        },
+        localize,
+    );
 }
 
 /** "+3 progress, 2 uses", and whether the filter excludes them. */

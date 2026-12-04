@@ -7,7 +7,7 @@ import type {
     TrackedItemTemplate,
 } from "../../../types/data";
 import { SCHEMA_VERSION } from "../schema";
-import { parseHistory } from "./events";
+import { parseActionCause, parseHistory } from "./events";
 import {
     bool,
     describe,
@@ -222,6 +222,8 @@ export function parseTrackedItem(
         issues: [],
         randomId: options.randomId,
         t: options.t,
+        // For actions kept in history (held actions' snapshots).
+        parseTemplate,
     };
     const fatal = (message: LocalizedText): ParseResult<TrackedItemData> => {
         ctx.issues.push({ severity: "fatal", path: "", message });
@@ -262,6 +264,8 @@ export function parseTrackedItem(
             history,
             quarantine: withoutRepeats(quarantine, storedCount),
         };
+        const { cause } = parseActionCause(raw.createdBy, "createdBy", ctx);
+        if (cause) value.createdBy = cause;
         if (renumbered) renumberedItems.add(value);
         return { value, issues: ctx.issues, raw };
     } catch (error) {

@@ -4,9 +4,18 @@ import type {
     CommandUser,
 } from "../../types/commands";
 import type { ActorView } from "../../types/actors";
+import type { ActionCause } from "../../types/data";
+import { storeKey } from "../../model/storage/stores";
 import { t } from "./i18n";
 import { counterIds } from "./fixtures";
 import type { MemoryBackend } from "./MemoryBackend";
+
+const sameCause = (a: ActionCause | undefined, b: ActionCause) =>
+    !!a &&
+    storeKey(a.store) === storeKey(b.store) &&
+    a.itemId === b.itemId &&
+    a.milestoneEventId === b.milestoneEventId &&
+    a.actionId === b.actionId;
 
 export interface FakeActor {
     name: string;
@@ -22,25 +31,49 @@ export function memoryEnv(
     let created = 0;
     const record = (kind: string, ...args: unknown[]) =>
         calls.push({ kind, args });
+    /** Documents granted, by uuid, with the action they're marked as made by. */
+    const made = new Map<string, ActionCause>();
+    const mark = (uuid: string, cause: ActionCause | undefined) => {
+        if (cause) made.set(uuid, cause);
+        return [uuid];
+    };
+    /** Documents players can't observe. */
+    const hidden = new Set<string>();
+    /** Macros allowed to run for players' changes to actors' items. */
+    const allowedMacros = new Set<string>();
 
     const effects: ActionEffects = {
-        grantItem: async (sourceUuid, quantity, actorUuid) => {
+        grantItem: async (sourceUuid, quantity, actorUuid, _id, cause) => {
             record("grantItem", sourceUuid, quantity, actorUuid);
-            return [`${actorUuid}.Item.granted${++created}`];
+            return mark(`${actorUuid}.Item.granted${++created}`, cause);
         },
-        applyEffect: async (sourceUuid, actorUuid) => {
+        applyEffect: async (sourceUuid, actorUuid, _id, cause) => {
             record("applyEffect", sourceUuid, actorUuid);
-            return [`${actorUuid}.ActiveEffect.applied${++created}`];
+            return mark(`${actorUuid}.ActiveEffect.applied${++created}`, cause);
         },
         announce: async (message, audience) =>
             void record("announce", message, audience),
         runMacro: async (uuid, ctx) => void record("runMacro", uuid, ctx.undo),
         deleteDocuments: async (uuids) => void record("deleteDocuments", uuids),
+        remarkDocuments: async (uuids, from, to) => {
+            record("remarkDocuments", uuids, from, to);
+            for (const uuid of uuids)
+                if (sameCause(made.get(uuid), from)) made.set(uuid, to);
+        },
     };
 
-    const env: CommandEnv & { calls: typeof calls; approval: "AUTO" | "GM" } = {
+    const env: CommandEnv & {
+        calls: typeof calls;
+        approval: "AUTO" | "GM";
+        made: typeof made;
+        hidden: typeof hidden;
+        allowedMacros: typeof allowedMacros;
+    } = {
         calls,
         approval: "AUTO",
+        made,
+        hidden,
+        allowedMacros,
         stores: backend,
         effects,
         actors: {
@@ -50,6 +83,12 @@ export function memoryEnv(
                 actors[uuid]?.owners.includes(userId) ?? false,
             view: async (uuid) => actors[uuid]?.view ?? null,
             rollData: async () => ({}),
+        },
+        documents: {
+            hiddenFrom: async (uuid) => hidden.has(uuid),
+            madeFor: async (uuids, cause) =>
+                uuids.filter((uuid) => sameCause(made.get(uuid), cause)),
+            macroAllowsActorItems: async (uuid) => allowedMacros.has(uuid),
         },
         // Tiny evaluator for tests: @vars, numbers, + - * / ( ) and floor().
         evaluateFormula: (formula, data) =>

@@ -281,6 +281,11 @@
             accept={["Macro"]}
             onchange={(uuid) => patch({ undoMacroUuid: uuid || null })}
         />
+        {#if store.kind === "ACTOR"}
+            <p class="hint">
+                {localize("downtime-dnd5e.ActionEditor.MacroOnCharacterHint")}
+            </p>
+        {/if}
     {/if}
     {#each problems as problem, index (index)}
         <p class="problem" class:blocking={problem.blocking}>

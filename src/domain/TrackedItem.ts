@@ -246,8 +246,14 @@ export class TrackedItem {
         const ctx: RevertContext = {
             trackedItemHasHistory: async ({ store, itemId }) =>
                 hasOwnHistory(find(store, itemId)),
-            checkAdjustment: async ({ store, itemId }, eventId) =>
-                checkAdjustmentOn(find(store, itemId), eventId, ctx),
+            checkAdjustment: async (location, eventId, scheduled) =>
+                checkAdjustmentOn(
+                    find(location.store, location.itemId),
+                    eventId,
+                    ctx,
+                    location,
+                    scheduled,
+                ),
         };
         return planRevert(this.data, ctx);
     }
@@ -355,7 +361,9 @@ export class TrackedItem {
         if (!fresh)
             throw new DowntimeError(
                 "NOT_FOUND",
-                `${this.name} no longer exists`,
+                this.ctx.t("downtime-dnd5e.Error.ItemGone", {
+                    item: this.name,
+                }),
             );
         return fresh;
     }

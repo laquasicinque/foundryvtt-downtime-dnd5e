@@ -110,6 +110,8 @@ The **History** window lists every change: who, when, what was rolled and what i
 
 **Revert** undoes the latest change and everything it caused (milestones, granted items, effects, items it added), and it's on the latest entry in the history. Only the latest change can be reverted; revert again to go further back. If something can't be undone (a macro without an undo macro, an added item that already has progress of its own), the revert is blocked and the history says why.
 
+Editing an item can change its progress too, and that's recorded as an "item edited" entry: new bounds that progress no longer fits clamp it, and a "Mark complete" milestone moved or added at or below progress (say, by lowering the target) fires as soon as you save. Other milestones moved or added below progress don't fire until progress drops below them and crosses them again; the editor warns about both. These entries go with the edit, so they can't be reverted on their own (edit the item again instead); reverting the change before one reverts past it, as if that change had never happened: milestones the edit still reaches without it stay, now as the edit's (a completion the lowered target still reaches, milestones a raised minimum jumps over), and the rest go with it, so a completion that progress wouldn't have reached without that change is taken back. If the edit left no entry (it didn't move progress then), the revert adds one for what stays.
+
 # Players
 
 Players see their own characters' items and the world items they qualify for, use methods, and see their own history. Creating and editing items is for GMs.

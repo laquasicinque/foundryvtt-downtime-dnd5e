@@ -10,12 +10,15 @@ import { storeKey } from "../../model/storage/stores";
 export class MemoryBackend implements StoreBackend {
     readonly stores = new Map<string, StoreSnapshot>();
     readonly commits: { store: StoreRef; commit: StoreCommit }[] = [];
+    /** Each store's ref, by key. */
+    private readonly refs = new Map<string, StoreRef>();
 
     seed(
         store: StoreRef,
         items: TrackedItemData[],
         extra: Partial<StoreSnapshot> = {},
     ) {
+        this.refs.set(storeKey(store), store);
         this.stores.set(storeKey(store), {
             items,
             categories: [],
@@ -42,11 +45,20 @@ export class MemoryBackend implements StoreBackend {
             if (after) items.set(after.id, structuredClone(after));
             else if (before) items.delete(before.id);
         }
+        this.refs.set(storeKey(store), store);
         this.stores.set(storeKey(store), {
             items: [...items.values()],
             categories: commit.categories ?? snapshot.categories,
             order: commit.order ?? snapshot.order,
         });
+    }
+
+    async storesWith(itemId: string) {
+        return [...this.stores]
+            .filter(([, snapshot]) =>
+                snapshot.items.some((i) => i.id === itemId),
+            )
+            .map(([key]) => this.refs.get(key)!);
     }
 
     item(store: StoreRef, id: string): TrackedItemData | undefined {

@@ -8,7 +8,7 @@ import type { TrackedItem } from "../domain/TrackedItem";
 import type { ClientRoll, MacroMethodResult } from "../types/commands";
 import { toClientRoll } from "../model/rules/rolls";
 import type { Id, RollSummary, ToolFallback } from "../types/data";
-import type { RollLike, RollMessageConfig } from "../types/rolls";
+import type { RollLike, RollMarker, RollMessageConfig } from "../types/rolls";
 import { Logger } from "../foundry/Logger";
 import { activityRollOptions } from "../dnd5e/activityAdapters";
 import { toolActivities, toolItems } from "../dnd5e/actors";
@@ -30,7 +30,7 @@ import { createChatMessage, defaultMessageMode } from "../foundry/chat";
 import { pickOne, promptNumber } from "../foundry/dialogs";
 import { callHook } from "../foundry/hooks";
 import { localize } from "../foundry/i18n";
-import { executeMacro, findMacro } from "../foundry/macros";
+import { executeMacro, findMacro, isTrustedMacro } from "../foundry/macros";
 import { notifyWarn } from "../foundry/notifications";
 import { currentUser, isGM } from "../foundry/users";
 import { chatPresenter, type MethodUseResult } from "./chatPresenter";
@@ -45,7 +45,8 @@ export function announceMethodUsed(item: TrackedItem, eventId: Id) {
     callHook("downtime-dnd5e.methodUsed", item, event);
 }
 
-async function postCard(result: MethodUseResult) {
+/** Post the method use's chat card; resolves to whether it was posted. */
+async function postCard(result: MethodUseResult): Promise<boolean> {
     try {
         const ref = {
             store: result.item.store,
@@ -55,8 +56,27 @@ async function postCard(result: MethodUseResult) {
         await createChatMessage(
             await chatPresenter().methodUseMessage(result, ref),
         );
+        return true;
     } catch (error) {
         Logger.error("Couldn't post the downtime chat card", false, error);
+        return false;
+    }
+}
+
+/**
+ * Post a captured roll's message after all, as dnd5e would have: no card
+ * will carry it (the use failed, recorded nothing, or its card couldn't be
+ * posted). Only data dnd5e prepared, with its rolls, is posted.
+ */
+async function postRollMessage(
+    message: RollMessageConfig | null,
+): Promise<void> {
+    const data = message?.data;
+    if (!data || !Array.isArray(data.rolls) || data.rolls.length === 0) return;
+    try {
+        await createChatMessage(data);
+    } catch (error) {
+        Logger.error("Couldn't post a roll's chat message", false, error);
     }
 }
 
@@ -65,23 +85,20 @@ type CapturedRoll = { roll: ClientRoll; message: RollMessageConfig | null };
 
 async function rollCheck(
     actor: Actor,
-    roll: () => Promise<RollLike[] | null | undefined>,
+    roll: (marker: RollMarker) => Promise<RollLike[] | null | undefined>,
     rolled: RollSummary["rolled"],
     activityDc: number | null = null,
 ): Promise<CapturedRoll | null> {
     const { value, message } = await captureRollMessage(actor, roll);
     const [first] = value ?? [];
-    return first
-        ? {
-              roll: toClientRoll(
-                  first,
-                  rolled,
-                  activityDc,
-                  defaultMessageMode(),
-              ),
-              message,
-          }
-        : null;
+    if (!first) {
+        await postRollMessage(message);
+        return null;
+    }
+    return {
+        roll: toClientRoll(first, rolled, activityDc, defaultMessageMode()),
+        message,
+    };
 }
 
 function rollAbility(actor: Actor, ability: string, dc: number | null) {
@@ -90,11 +107,11 @@ function rollAbility(actor: Actor, ability: string, dc: number | null) {
             "INVALID",
             localize("downtime-dnd5e.Use.UnknownAbility", { ability }),
         );
-    return rollCheck(actor, () => rollAbilityCheck(actor, ability, dc), {
-        kind: "ABILITY",
-        key: ability,
-        label: abilityLabel(ability),
-    });
+    return rollCheck(
+        actor,
+        (marker) => rollAbilityCheck(actor, ability, dc, marker),
+        { kind: "ABILITY", key: ability, label: abilityLabel(ability) },
+    );
 }
 
 function rollSkill(actor: Actor, skill: string, dc: number | null) {
@@ -103,11 +120,11 @@ function rollSkill(actor: Actor, skill: string, dc: number | null) {
             "INVALID",
             localize("downtime-dnd5e.Use.UnknownSkill", { skill }),
         );
-    return rollCheck(actor, () => rollSkillCheck(actor, skill, dc), {
-        kind: "SKILL",
-        key: skill,
-        label: skillLabel(skill),
-    });
+    return rollCheck(
+        actor,
+        (marker) => rollSkillCheck(actor, skill, dc, marker),
+        { kind: "SKILL", key: skill, label: skillLabel(skill) },
+    );
 }
 
 function rollFallback(actor: Actor, fallback: ToolFallback, dc: number | null) {
@@ -153,22 +170,32 @@ async function rollTool(
         })),
     );
     if (options.length === 0) {
-        return rollCheck(actor, () => rollToolItemCheck(tool, method.dc), {
-            kind: "TOOL",
-            key: method.tool,
-            label: toolLabel(method.tool),
-            ...(tool.name && { toolItemName: tool.name }),
-        });
+        return rollCheck(
+            actor,
+            (marker) => rollToolItemCheck(tool, method.dc, marker),
+            {
+                kind: "TOOL",
+                key: method.tool,
+                label: toolLabel(method.tool),
+                ...(tool.name && { toolItemName: tool.name }),
+            },
+        );
     }
     const option = await pickOne(
         localize("downtime-dnd5e.Use.RollWith", { tool: tool.name ?? "" }),
         options,
     );
     if (!option) return null;
-    const { value: result, message } = await captureRollMessage(actor, () =>
-        option.roll(),
+    // Adapters that don't pass the marker on: match the roll they return.
+    const { value: result, message } = await captureRollMessage(
+        actor,
+        (marker) => option.roll(marker),
+        option.forwardsMarker ? undefined : (value) => value?.roll,
     );
-    if (!result) return null;
+    if (!result) {
+        await postRollMessage(message);
+        return null;
+    }
     return {
         roll: toClientRoll(
             result.roll,
@@ -226,6 +253,15 @@ async function runMacroMethod(
                 uuid: method.macroName ?? method.macroUuid ?? "",
             }),
         );
+    // A GM runs only macros no player wrote: the method may be in an
+    // actor's store, which the actor's owners can change.
+    if (isGM() && !isTrustedMacro(macro))
+        throw new DowntimeError(
+            "FORBIDDEN",
+            localize("downtime-dnd5e.Effect.MacroUntrusted", {
+                name: macro.name,
+            }),
+        );
     const result = await executeMacro(macro, {
         actor: actor ?? undefined,
         downtime: macroContext(method, actor),
@@ -266,7 +302,10 @@ async function evaluateMacroRequirements(
         if (requirement.test.kind !== "MACRO") continue;
         try {
             const macro = await findMacro(requirement.test.macroUuid, null);
-            const value = macro
+            // A GM runs only macros no player wrote (see runMacroMethod);
+            // GMs may use the method whatever the result.
+            const runnable = macro && (!isGM() || isTrustedMacro(macro));
+            const value = runnable
                 ? await executeMacro(macro, {
                       actor: actor ?? undefined,
                       downtime: { ...macroContext(method, actor), requirement },
@@ -292,6 +331,8 @@ export async function useMethodInteractive(
     const store = method.item.store;
     const actingUuid = store.kind === "ACTOR" ? store.actorUuid : actorUuid;
     const actor = actingUuid ? await actorFromUuid(actingUuid) : null;
+    /** The captured roll's message, until a card carries it or it's posted. */
+    let rollMessage: RollMessageConfig | null = null;
 
     try {
         const macroRequirements = await evaluateMacroRequirements(
@@ -315,7 +356,6 @@ export async function useMethodInteractive(
             );
 
         let roll: ClientRoll | null = null;
-        let rollMessage: RollMessageConfig | null = null;
         let amount: number | undefined;
         let macroResult: MacroMethodResult | undefined;
 
@@ -361,15 +401,22 @@ export async function useMethodInteractive(
             macroRequirements,
         });
         if (eventId) announceMethodUsed(item, eventId);
-        if (eventId)
-            await postCard({
+        // The card carries the roll; without one, it's posted on its own.
+        const captured = rollMessage;
+        rollMessage = null;
+        const posted =
+            !!eventId &&
+            (await postCard({
                 item,
                 eventId,
                 actorUuid: actingUuid,
-                rollMessage: rollMessage?.data ?? null,
-            });
+                rollMessage: captured?.data ?? null,
+            }));
+        if (!posted) await postRollMessage(captured);
         return item;
     } catch (error) {
+        // dnd5e didn't post the roll: the card was to carry it.
+        await postRollMessage(rollMessage);
         const message = error instanceof Error ? error.message : String(error);
         notifyWarn(
             localize("downtime-dnd5e.Notify.ItemError", {

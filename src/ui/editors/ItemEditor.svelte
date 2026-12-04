@@ -1,6 +1,6 @@
 <script lang="ts">
     import { localize, localizeText } from "../../foundry/i18n";
-    import type { I18nKey, LocalizedText } from "../../types/i18n";
+    import type { CoreI18nKey, I18nKey, LocalizedText } from "../../types/i18n";
     import { copyToClipboard, escapeHTML, randomId } from "../../foundry/utils";
     import { pickImage as openImagePicker } from "../../foundry/applications";
     import { notifyInfo } from "../../foundry/notifications";
@@ -10,10 +10,12 @@
     import {
         createFromPreset,
         defaultMethod,
+        editorChanges,
         methodProblems,
         syncCompletionMilestones,
         withoutMethodReferences,
         METHOD_KIND_LABELS,
+        type EditableField,
     } from "../../model/authoring/editing";
     import { confirm } from "../../foundry/dialogs";
     import {
@@ -24,8 +26,11 @@
     } from "../../model/authoring/starters";
     import {
         actionProblems,
+        catchUpOnEdit,
         milestoneProblems,
+        waitingOnEdit,
     } from "../../model/rules/milestones";
+    import { clampProgress } from "../../model/rules/progress";
     import { requirementProblems } from "../../model/rules/requirements";
     import type {
         MethodData,
@@ -97,6 +102,63 @@
                 counts[event.methodId] = (counts[event.methodId] ?? 0) + 1;
         return counts;
     });
+    /** The saved item's progress, for what saving fires. */
+    const saved = untrack(() =>
+        item
+            ? {
+                  value: item.state.value,
+                  rawValue: item.state.rawValue,
+                  completed: item.state.completed,
+              }
+            : null,
+    );
+    /**
+     * What saving does to milestones moved or added at or below progress,
+     * as the command saving the edit decides: "mark complete" ones fire, so
+     * the item completes (a target lowered to or below progress takes one
+     * with it); others wait for progress to cross them.
+     */
+    const onSave = $derived.by(() => {
+        if (!saved) return null;
+        const edited = syncCompletionMilestones(
+            $state.snapshot(draft) as TrackedItemData,
+            baselineTarget,
+        );
+        // Progress as the edited bounds leave it.
+        const value = clampProgress(saved.rawValue, edited.progress);
+        const completes = catchUpOnEdit(
+            original.milestones,
+            edited.milestones,
+            value,
+            fired,
+            saved.completed,
+        );
+        const waiting = waitingOnEdit(
+            original.milestones,
+            edited.milestones,
+            saved.value,
+            value,
+            fired,
+            completes,
+        );
+        return {
+            value,
+            completes: completes.length > 0,
+            waiting: waiting
+                .map(
+                    (m) =>
+                        m.label ||
+                        localize("downtime-dnd5e.Revert.MilestoneAt", {
+                            at: m.at,
+                        }),
+                )
+                .join(", "),
+        };
+    });
+
+    let descriptionEditor = $state<ReturnType<typeof RichTextEditor> | null>(
+        null,
+    );
 
     /**
      * Once a new target is entered, move what sat on the old one (completion
@@ -350,8 +412,45 @@
         openImagePicker(draft.img, (path) => (draft.img = path));
     }
 
+    /** Item fields as the form names them, for "changed elsewhere". */
+    const FIELD_LABELS: Partial<Record<EditableField, I18nKey | CoreI18nKey>> =
+        {
+            name: "DOCUMENT.FIELDS.name.label",
+            img: "downtime-dnd5e.ItemEditor.Image",
+            description: "DOCUMENT.FIELDS.description.label",
+            categoryId: "downtime-dnd5e.ItemEditor.Category",
+            hidden: "downtime-dnd5e.ItemEditor.HiddenFromPlayers",
+            preset: "downtime-dnd5e.ItemEditor.Presets",
+            progress: "downtime-dnd5e.ItemEditor.Tab.Progress",
+            requirements: "downtime-dnd5e.ItemEditor.ItemRequirements",
+            approval: "downtime-dnd5e.ItemEditor.RewardsNeedGMApproval",
+            methods: "downtime-dnd5e.ItemEditor.Tab.Methods",
+            milestones: "downtime-dnd5e.ItemEditor.Tab.Milestones",
+        };
+
+    /** Whether to save over `fields`, which changed elsewhere since the editor opened. */
+    async function confirmOverwrite(fields: EditableField[]) {
+        const body = localize(
+            "downtime-dnd5e.ItemEditor.ChangedElsewhereBody",
+            {
+                fields: fields
+                    .map((field) => {
+                        const label = FIELD_LABELS[field];
+                        return label ? localize(label) : field;
+                    })
+                    .join(", "),
+            },
+        );
+        return confirm(
+            localize("downtime-dnd5e.ItemEditor.ChangedElsewhereTitle"),
+            `<p>${escapeHTML(body)}</p>`,
+        );
+    }
+
     async function save(event: SubmitEvent) {
         event.preventDefault();
+        // The HTML source view passes its edits on only once it loses focus.
+        descriptionEditor?.flush();
         error = null;
         if (problems.length) {
             error = problems.map((p) => p.message).join(" — ");
@@ -364,15 +463,27 @@
                 $state.snapshot(draft) as TrackedItemData,
                 baselineTarget,
             );
-            const {
-                id: _id,
-                schemaVersion: _v,
-                history: _h,
-                quarantine: _q,
-                ...changes
-            } = synced;
-            if (item) await item.update(changes);
-            else await v3Api.createItem(store, changes);
+            if (item) {
+                // Only what changed here: what changed elsewhere since (a
+                // method moved out, say) isn't put back.
+                const { changes, conflicts } = editorChanges(
+                    original,
+                    synced,
+                    (await item.reload()).toJSON(),
+                );
+                if (conflicts.length && !(await confirmOverwrite(conflicts)))
+                    return;
+                if (Object.keys(changes).length) await item.update(changes);
+            } else {
+                const {
+                    id: _id,
+                    schemaVersion: _v,
+                    history: _h,
+                    quarantine: _q,
+                    ...changes
+                } = synced;
+                await v3Api.createItem(store, changes);
+            }
             await sheet.close();
         } catch (e) {
             // INVALID errors list the normaliser's issues, with where they are.
@@ -404,6 +515,26 @@
         }
     }
 </script>
+
+{#snippet saveNotices()}
+    {#if onSave?.completes}
+        <p class="notice warning">
+            <i class="fas fa-triangle-exclamation"></i>
+            {localize("downtime-dnd5e.ItemEditor.TargetBelowProgress", {
+                value: onSave.value,
+            })}
+        </p>
+    {/if}
+    {#if onSave?.waiting}
+        <p class="notice warning">
+            <i class="fas fa-triangle-exclamation"></i>
+            {localize("downtime-dnd5e.ItemEditor.MilestonesWait", {
+                value: onSave.value,
+                milestones: onSave.waiting,
+            })}
+        </p>
+    {/if}
+{/snippet}
 
 <form class="item-editor" onsubmit={save}>
     <nav
@@ -536,6 +667,7 @@
                 </label>
             </div>
             <RichTextEditor
+                bind:this={descriptionEditor}
                 label={localize("DOCUMENT.FIELDS.description.label")}
                 name="description"
                 bind:value={draft.description}
@@ -595,6 +727,7 @@
                     "downtime-dnd5e.ItemEditor.MarkCompleteMilestonesThat",
                 )}
             </p>
+            {@render saveNotices()}
         </section>
 
         <section hidden={tab !== "methods"}>
@@ -666,6 +799,7 @@
                 progress={draft.progress}
                 {fired}
             />
+            {@render saveNotices()}
         </section>
 
         <section hidden={tab !== "access"}>
@@ -813,6 +947,9 @@
         padding: 0.3rem 0.5rem;
         border-left: 3px solid var(--color-level-info, #3a6ea5);
         background: rgba(0, 0, 0, 0.1);
+    }
+    .notice.warning {
+        border-left-color: var(--color-level-warning, #c98a00);
     }
     h4 {
         margin: 0.35rem 0 0;

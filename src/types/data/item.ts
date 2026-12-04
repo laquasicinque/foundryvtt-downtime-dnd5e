@@ -1,6 +1,6 @@
 /** A tracked item, its template, and categories. Stored data unless marked otherwise. */
 import type { Id, SchemaVersion } from "./common";
-import type { HistoryEventData } from "./history";
+import type { ActionCause, HistoryEventData } from "./history";
 import type { MethodData } from "./methods";
 import type { MilestoneData } from "./milestones";
 import type { Requirement } from "./requirements";
@@ -35,6 +35,9 @@ export interface TrackedItemData {
 
     /** Records the normaliser could not parse. Never used as live data. */
     quarantine: QuarantinedRecord[];
+
+    /** ADD_TRACKED_ITEM: the action that added it, checked by a revert. Absent in older data. */
+    createdBy?: ActionCause;
 }
 
 export interface ProgressConfig {
@@ -64,5 +67,5 @@ export interface CategoryData {
 
 export type TrackedItemTemplate = Omit<
     TrackedItemData,
-    "id" | "history" | "quarantine" | "schemaVersion"
+    "id" | "history" | "quarantine" | "schemaVersion" | "createdBy"
 >;

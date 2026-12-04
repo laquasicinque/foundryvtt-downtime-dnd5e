@@ -1,7 +1,8 @@
 <script lang="ts">
     /**
      * A rich text field: Foundry's ProseMirror editor, kept in sync with
-     * `value` on every edit. A `value` changed from outside (e.g. a preset)
+     * `value` on every edit (the HTML source view's once it loses focus; call
+     * `flush` before saving). A `value` changed from outside (e.g. a preset)
      * replaces the editor, since an active editor can't be reloaded in place.
      */
     import {
@@ -31,10 +32,20 @@
         host.replaceChildren(editor.element);
     });
 
+    /** Put the latest edits (the HTML source view's included) in `value` now. */
+    export function flush(): void {
+        editor?.flush();
+    }
+
     // Also covers an editor still starting (its view is destroyed once built).
     $effect(() => () => {
-        editor?.destroy();
-        editor = null;
+        try {
+            // Edits not passed on yet (in the HTML source view) aren't lost.
+            editor?.flush();
+        } finally {
+            editor?.destroy();
+            editor = null;
+        }
     });
 </script>
 

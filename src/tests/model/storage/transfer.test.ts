@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
-import { counterIds, item, milestone } from "../../helpers/fixtures";
+import {
+    counterIds,
+    item,
+    milestone,
+    skillMethod,
+} from "../../helpers/fixtures";
 import { HistoryBuilder } from "../../helpers/HistoryBuilder";
 import {
     planTransfer,
     refSites,
+    storesNamedBy,
     type TransferInput,
 } from "../../../model/storage/transfer";
 import type {
@@ -105,7 +111,7 @@ describe("planTransfer", () => {
             [
                 ["a:req:req-b", "OUTGOING", "INCLUDE"],
                 ["c:req:req-a", "INCOMING", "INCLUDE"],
-                ["d:action:adj", "INCOMING", "INCLUDE"],
+                ["d:action:ms1:adj", "INCOMING", "INCLUDE"],
             ],
         );
         expect(p.result.create.find((i) => i.id === "a")!.history).toHaveLength(
@@ -214,7 +220,7 @@ describe("planTransfer", () => {
 
         const kept = plan(
             { dest: WORLD, sourceItems: [owner], itemIds: ["o"] },
-            { recipients: { "o:recipient:g": "KEEP" } },
+            { recipients: { "o:recipient:ms1:g": "KEEP" } },
         );
         expect(kept.result.create[0]!.milestones[0]!.actions[0]).toMatchObject({
             recipient: { type: "OWNING_ACTOR" },
@@ -343,5 +349,264 @@ describe("planTransfer", () => {
         });
         expect(p.result.create[0]!.history).toEqual(history);
         expect(p.result.updateSource).toEqual([]);
+    });
+
+    it("out of the world, what stays in the world still resolves", () => {
+        // a (moving to an actor) requires b and d adjusts b; b stays in the world.
+        const p = plan({ source: WORLD, dest: ACTOR_B, itemIds: ["a", "d"] });
+        expect(p.entries.map((e) => [e.sourceId, e.why])).toEqual([
+            ["a", "SELECTED"],
+            ["d", "SELECTED"],
+            // c (in the world) requires a, which leaves it.
+            ["c", "INCOMING"],
+        ]);
+        expect(p.references.filter((r) => r.direction === "OUTGOING")).toEqual(
+            [],
+        );
+        expect(p.result.remove).toEqual(["a", "d", "c"]);
+
+        // A world item that moves along doesn't resolve from the world any more.
+        const moving = plan({
+            source: WORLD,
+            dest: ACTOR_B,
+            sourceItems: [
+                item({ id: "x", requirements: [needs("y")] }),
+                item({ id: "y", requirements: [needs("x")] }),
+            ],
+            itemIds: ["x"],
+        });
+        expect(
+            moving.references.map((r) => [r.key, r.direction, r.choice]),
+        ).toEqual([
+            ["x:req:req-y", "OUTGOING", "INCLUDE"],
+            ["y:req:req-x", "INCOMING", "INCLUDE"],
+        ]);
+    });
+
+    it("keys each reference site uniquely (copied methods, repeated action ids)", () => {
+        // Copies of one method: the same requirement id in each.
+        const method = (id: string) =>
+            skillMethod({ id, requirements: [needs("b")] });
+        const adjust = {
+            id: "adj",
+            kind: "ADJUST_PROGRESS" as const,
+            ref: { kind: "ITEM" as const, id: "b" },
+            delta: 1,
+        };
+        const sourceItems = [
+            item({
+                id: "a",
+                methods: [method("m1"), method("m2")],
+                milestones: [
+                    milestone({ id: "ms1", actions: [adjust] }),
+                    milestone({ id: "ms2", actions: [adjust] }),
+                ],
+            }),
+            item({ id: "b" }),
+        ];
+        const keys = plan({ sourceItems }).references.map((r) => r.key);
+        expect(keys).toEqual([
+            "a:method:m1:req:req-b",
+            "a:method:m2:req:req-b",
+            "a:action:ms1:adj",
+            "a:action:ms2:adj",
+        ]);
+
+        // A choice applies to its own site only.
+        const removed = plan(
+            { sourceItems },
+            { references: { "a:method:m2:req:req-b": "REMOVE" } },
+        );
+        const moved = removed.result.create.find((i) => i.id === "a")!;
+        expect(moved.methods.map((m) => m.requirements.length)).toEqual([1, 0]);
+    });
+
+    it("points history in the destination and the world at moved items", () => {
+        const at = (itemId: string) => ({ store: ACTOR_A, itemId });
+        const created = (itemId: string) =>
+            new HistoryBuilder().method("e1", 5).milestone("m1", "ms1", "e1", [
+                {
+                    actionId: "adj",
+                    kind: "ADJUST_PROGRESS",
+                    adjustedEvent: { ...at(itemId), eventId: "x" },
+                },
+            ]).events;
+        const p = plan({
+            sourceItems: [item({ id: "a" })],
+            destItems: [
+                item({ id: "a" }),
+                item({ id: "dest", history: created("a") }),
+                item({ id: "other", history: created("zzz") }),
+            ],
+            worldItems: [item({ id: "w", history: created("a") })],
+            itemIds: ["a"],
+        });
+        // a collides in the destination: it's "new1" there.
+        expect(p.entries[0]!.destId).toBe("new1");
+        const pointsAt = { store: ACTOR_B, itemId: "new1", eventId: "x" };
+        expect(p.result.updateDest.map((i) => i.id)).toEqual(["dest"]);
+        expect(p.result.updateDest[0]!.history[1]).toMatchObject({
+            actions: [{ adjustedEvent: pointsAt }],
+        });
+        expect(p.result.updateWorld.map((i) => i.id)).toEqual(["w"]);
+        expect(p.result.updateWorld[0]!.history[1]).toMatchObject({
+            actions: [{ adjustedEvent: pointsAt }],
+        });
+
+        // A copy moves nothing; the world is the source or destination's own list.
+        expect(
+            plan({
+                mode: "COPY",
+                sourceItems: [item({ id: "a" })],
+                worldItems: [item({ id: "w", history: created("a") })],
+            }).result.updateWorld,
+        ).toEqual([]);
+    });
+
+    it("points the actions named as causes at moved items", () => {
+        const cause = (itemId: string) => ({
+            store: ACTOR_A,
+            itemId,
+            milestoneEventId: "m1",
+            actionId: "act",
+        });
+        const adjusted = (itemId: string) => {
+            const history = new HistoryBuilder().adjust("adj", 1).events;
+            return history.map((event) =>
+                event.kind === "ADJUST"
+                    ? { ...event, cause: cause(itemId) }
+                    : event,
+            );
+        };
+        const p = plan({
+            sourceItems: [
+                item({ id: "maker" }),
+                item({ id: "made", createdBy: cause("maker") }),
+            ],
+            destItems: [item({ id: "target", history: adjusted("maker") })],
+            itemIds: ["maker"],
+        });
+        const moved = { ...cause("maker"), store: ACTOR_B };
+        // The item it added stays behind; the item it adjusted is in the destination.
+        expect(p.result.updateSource).toMatchObject([
+            { id: "made", createdBy: moved },
+        ]);
+        expect(p.result.updateDest[0]!.history[0]).toMatchObject({
+            cause: moved,
+        });
+
+        // Moved itself, an added item keeps naming its maker; a copy names none.
+        const along = plan({
+            sourceItems: [
+                item({ id: "maker" }),
+                item({ id: "made", createdBy: cause("maker") }),
+            ],
+            itemIds: ["made", "maker"],
+        });
+        expect(along.result.create[0]!.createdBy).toEqual(moved);
+        const copied = plan({
+            mode: "COPY",
+            sourceItems: [item({ id: "made", createdBy: cause("maker") })],
+            itemIds: ["made"],
+        });
+        expect(copied.result.create[0]).not.toHaveProperty("createdBy");
+    });
+
+    it("points a held adjustment at where its target went", () => {
+        const held = (itemId: string) =>
+            new HistoryBuilder().method("e1", 5).milestone("m1", "ms1", "e1", [
+                {
+                    actionId: "adj",
+                    kind: "ADJUST_PROGRESS",
+                    status: "PENDING_APPROVAL",
+                    held: {
+                        action: {
+                            id: "adj",
+                            kind: "ADJUST_PROGRESS",
+                            ref: { kind: "ITEM", id: itemId },
+                            delta: 1,
+                        },
+                        triggeringActorUuid: "Actor.a",
+                        recipientUuids: [],
+                        target: { store: ACTOR_A, itemId },
+                    },
+                },
+            ]).events;
+        const p = plan({
+            sourceItems: [
+                item({ id: "a", history: held("b") }),
+                item({ id: "b" }),
+                item({ id: "s", history: held("a") }),
+            ],
+            destItems: [item({ id: "b" })],
+            itemIds: ["a", "b"],
+        });
+        const heldIn = (it: TrackedItemData) =>
+            it.history[1]?.kind === "MILESTONE"
+                ? it.history[1].actions[0]!.held
+                : undefined;
+        // b collides in the destination: it's "new1" there.
+        expect(heldIn(p.result.create[0]!)?.target).toEqual({
+            store: ACTOR_B,
+            itemId: "new1",
+        });
+        // Staying behind, one holding an adjustment of a moved item follows it.
+        expect(heldIn(p.result.updateSource[0]!)?.target).toEqual({
+            store: ACTOR_B,
+            itemId: "a",
+        });
+    });
+});
+
+describe("storesNamedBy", () => {
+    it("lists the other stores an item's history names, once each", () => {
+        const C = { kind: "ACTOR", actorUuid: "Actor.c" } as const;
+        const D = { kind: "ACTOR", actorUuid: "Actor.d" } as const;
+        const E = { kind: "ACTOR", actorUuid: "Actor.e" } as const;
+        const history = new HistoryBuilder()
+            .method("e1", 5)
+            .milestone("m1", "ms1", "e1", [
+                { createdItems: [{ store: C, itemId: "x" }] },
+                {
+                    actionId: "adj",
+                    adjustedEvent: { store: WORLD, itemId: "w", eventId: "y" },
+                },
+            ])
+            .approval("ap", "m1", "add", true, {
+                createdItems: [{ store: C, itemId: "z" }],
+            })
+            .adjust("e2", 1).events;
+        const withCause = history.map((event) =>
+            event.kind === "ADJUST"
+                ? {
+                      ...event,
+                      cause: {
+                          store: D,
+                          itemId: "d",
+                          milestoneEventId: "m",
+                          actionId: "a",
+                      },
+                  }
+                : event,
+        );
+        const items = [
+            item({
+                id: "a",
+                history: withCause,
+                createdBy: {
+                    store: E,
+                    itemId: "e",
+                    milestoneEventId: "m",
+                    actionId: "a",
+                },
+            }),
+            item({ id: "b" }),
+        ];
+        expect(storesNamedBy(items, [ACTOR_A, ACTOR_B, WORLD])).toEqual([
+            E,
+            C,
+            D,
+        ]);
+        expect(storesNamedBy(items, [C, D, E, WORLD])).toEqual([]);
     });
 });

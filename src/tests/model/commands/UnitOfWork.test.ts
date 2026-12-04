@@ -36,12 +36,11 @@ describe("UnitOfWork", () => {
         uow.commitLast(WORLD_STORE);
         await uow.put(WORLD_STORE, { ...source, name: "Source" });
         await uow.put(aliceStore, { ...target, name: "Target" });
-        expect(uow.committedAny).toBe(false);
+        expect(backend.commits).toEqual([]);
         await uow.commit();
         expect(backend.commits.map((c) => c.store)).toEqual([
             aliceStore,
             WORLD_STORE,
         ]);
-        expect(uow.committedAny).toBe(true);
     });
 });

@@ -6,7 +6,7 @@
      * dnd5e sheet and Tidy5e; the sheet adapters only mount it.
      */
     import { WORLD_STORE } from "../model/storage/stores";
-    import { v3Api } from "../runtime/api";
+    import { createSampleDowntimes } from "./actions";
     import type { ActorSheet } from "../dnd5e/sheets";
     import type { Actor } from "../foundry/actors";
     import { getSetting, onSettingChange } from "../foundry/settings";
@@ -79,7 +79,7 @@
                     title={localize(
                         "downtime-dnd5e.DowntimeTab.AddsExamplesCoveringEach",
                     )}
-                    onclick={() => v3Api.createSampleDowntimes(actorUuid)}
+                    onclick={() => createSampleDowntimes(actorUuid)}
                 >
                     <i class="fas fa-flask"></i>
                     {localize("downtime-dnd5e.DowntimeTab.AddSampleDowntimes")}

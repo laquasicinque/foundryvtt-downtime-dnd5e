@@ -118,6 +118,14 @@ export function parseImport(
         notes: [],
     };
     const v1 = { ...ctx.v1, reconcileReason: "IMPORT" as const };
+    // A V1 record the conversion fails on is skipped, not the whole file.
+    const convertV1 = (entry: unknown) => {
+        try {
+            return migrateV1Item(upgradePreV1(entry, ctx.randomId), v1);
+        } catch {
+            return { value: null, issues: [] };
+        }
+    };
     detected.items.forEach((entry, index) => {
         const parsed =
             detected.format === "V3"
@@ -125,7 +133,7 @@ export function parseImport(
                       randomId: ctx.randomId,
                       t: ctx.v1.t,
                   })
-                : migrateV1Item(upgradePreV1(entry, ctx.randomId), v1);
+                : convertV1(entry);
         if (!parsed.value) {
             result.skipped.push({
                 index,
@@ -166,22 +174,57 @@ export interface ImportPlan {
 /**
  * Imported history without what milestones did where it was exported:
  * documents and tracked items they created, and events they wrote on other
- * items, aren't here, so reverting here mustn't try to undo them.
+ * items, aren't here, so reverting here mustn't try to undo them, nor run
+ * the undo macro of a macro that ran there (results are marked `imported`).
+ * Actions still held for approval there don't run here: what they'd act on
+ * as they fired (actors, items) is where they came from, so they're marked
+ * failed, saying why. Nor does anything here name the actions that made the
+ * item or its adjustments.
  */
 function withoutSideEffects(item: TrackedItemData): TrackedItemData {
-    const clear = (result: MilestoneActionResult): MilestoneActionResult => ({
+    // Held actions a GM already decided on: their APPROVAL has the result.
+    const decided = new Set(
+        item.history.flatMap((event) =>
+            event.kind === "APPROVAL"
+                ? [`${event.milestoneEventId}:${event.actionId}`]
+                : [],
+        ),
+    );
+    const clear = (
+        { held: _held, ...result }: MilestoneActionResult,
+        stillHeld = false,
+    ): MilestoneActionResult => ({
         ...result,
         createdUuids: [],
         createdItems: [],
         adjustedEvent: null,
+        imported: true,
+        ...(stillHeld && {
+            status: "FAILED" as const,
+            message: localized("downtime-dnd5e.Import.HeldNotRun"),
+        }),
     });
+    const { createdBy: _createdBy, ...rest } = item;
     return {
-        ...item,
+        ...rest,
         history: item.history.map((event) => {
             if (event.kind === "MILESTONE")
-                return { ...event, actions: event.actions.map(clear) };
+                return {
+                    ...event,
+                    actions: event.actions.map((result) =>
+                        clear(
+                            result,
+                            result.status === "PENDING_APPROVAL" &&
+                                !decided.has(`${event.id}:${result.actionId}`),
+                        ),
+                    ),
+                };
             if (event.kind === "APPROVAL")
                 return { ...event, result: clear(event.result) };
+            if (event.kind === "ADJUST" && event.cause) {
+                const { cause: _cause, ...adjust } = event;
+                return adjust;
+            }
             return event;
         }),
     };
@@ -246,18 +289,24 @@ export function planImport(
     randomId: () => string,
 ): ImportPlan {
     const taken = new Set(destItems.map((i) => i.id));
+    // Each imported item gets its own id here, even if the file repeats one.
+    const destIds: Id[] = [];
+    // Imported id → id here; a repeated id means its first item.
     const idMap = new Map<Id, Id>();
     for (const item of imported.items) {
         let id = item.id;
         // Ids become keys in update paths, so ones from a file must be plain.
         while (taken.has(id) || !isStorageKey(id)) id = randomId();
         taken.add(id);
-        if (id !== item.id) idMap.set(item.id, id);
+        destIds.push(id);
+        if (!idMap.has(item.id)) idMap.set(item.id, id);
     }
 
     const categories = [...destCategories];
     const categoryMap = new Map<Id, Id | null>();
     for (const category of imported.categories) {
+        // A repeated category id means its first category.
+        if (categoryMap.has(category.id)) continue;
         const existing = categories.find((c) => c.name === category.name);
         if (existing) {
             categoryMap.set(category.id, existing.id);
@@ -270,20 +319,30 @@ export function planImport(
         categoryMap.set(category.id, id);
     }
 
-    const create = imported.items.map((item) => ({
-        ...withPlainEventIds(
-            withoutSideEffects(remapRefs(item, idMap)),
-            randomId,
-        ),
-        id: idMap.get(item.id) ?? item.id,
-        categoryId: item.categoryId
-            ? (categoryMap.get(item.categoryId) ?? null)
-            : null,
-    }));
+    const create = imported.items.map((item, index) => {
+        const id = destIds[index]!;
+        // An item's references to its own id stay its own.
+        const refs =
+            idMap.get(item.id) === id
+                ? idMap
+                : new Map([...idMap, [item.id, id]]);
+        return {
+            ...withPlainEventIds(
+                withoutSideEffects(remapRefs(item, refs)),
+                randomId,
+            ),
+            id,
+            categoryId: item.categoryId
+                ? (categoryMap.get(item.categoryId) ?? null)
+                : null,
+        };
+    });
     return {
         create,
         destCategories:
             categories.length !== destCategories.length ? categories : null,
-        renamed: Object.fromEntries(idMap),
+        renamed: Object.fromEntries(
+            [...idMap].filter(([from, to]) => from !== to),
+        ),
     };
 }

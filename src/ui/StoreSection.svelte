@@ -20,7 +20,9 @@
 
     /** Category group being dragged over (an item lands at its end). */
     let dropTarget = $state<string | null>(null);
-    const groupKey = (categoryId: string | null) => categoryId ?? "__none__";
+    // Prefixed so no category id can equal the uncategorised group's key.
+    const groupKey = (categoryId: string | null) =>
+        categoryId === null ? "none" : `category:${categoryId}`;
 
     async function onGroupDrop(event: DragEvent, categoryId: string | null) {
         dropTarget = null;
@@ -105,7 +107,7 @@
         {/if}
     </header>
 
-    {#each groups as group (group.category?.id ?? "__uncategorised__")}
+    {#each groups as group (groupKey(group.category?.id ?? null))}
         {#if group.items.length > 0 || isGM}
             {@const categoryId = group.category?.id ?? null}
             <div

@@ -18,6 +18,7 @@
     import type { Id, TrackedItemData } from "../../types/data";
     import { rolledLabel, toolLabel } from "../../dnd5e/config";
     import type { I18nKey } from "../../types/i18n";
+    import { heldActionText } from "../approvals";
     import { describeEvent } from "../describe";
 
     type Props = {
@@ -37,13 +38,14 @@
     const itemData = $derived(event.item.data as TrackedItemData);
 
     const SET_REASONS: Record<
-        "MIGRATION" | "API" | "MANUAL" | "IMPORT",
+        "MIGRATION" | "API" | "MANUAL" | "IMPORT" | "BOUNDS",
         I18nKey
     > = {
         MIGRATION: "downtime-dnd5e.EventDetails.Reason.MIGRATION",
         API: "downtime-dnd5e.EventDetails.Reason.API",
         MANUAL: "downtime-dnd5e.EventDetails.Reason.MANUAL",
         IMPORT: "downtime-dnd5e.EventDetails.Reason.IMPORT",
+        BOUNDS: "downtime-dnd5e.EventDetails.Reason.BOUNDS",
     };
 </script>
 
@@ -120,20 +122,39 @@
                             event.id,
                             action.actionId,
                         ) !== null}
-                    <button
-                        type="button"
-                        disabled={busy}
-                        title={localize(
-                            picks
-                                ? "downtime-dnd5e.Card.PickAndApprove"
-                                : "downtime-dnd5e.Card.Approve",
-                        )}
-                        onclick={() =>
-                            onresolve(event.id, action.actionId, true)}
-                        ><i class="fas fa-check"></i>{picks
-                            ? ` ${localize("downtime-dnd5e.Card.Pick")}`
-                            : ""}</button
-                    >
+                    <!-- Approving fails once the milestone or action is gone,
+                         and is refused on a character's item when what it
+                         would do wasn't recorded: those can only be rejected. -->
+                    {@const gone = !event.milestone?.actions.some(
+                        (configured) => configured.id === action.actionId,
+                    )}
+                    {@const unrecorded =
+                        !action.held && event.item.store.kind === "ACTOR"}
+                    <!-- What approving runs: the action as it fired. -->
+                    {@const held = gone
+                        ? localize("downtime-dnd5e.Approval.Held.Gone")
+                        : unrecorded
+                          ? localize("downtime-dnd5e.Approval.Held.NotRecorded")
+                          : action.held
+                            ? heldActionText(action.held)
+                            : null}
+                    {#if held}<span class="detail held">— {held}</span>{/if}
+                    {#if !gone && !unrecorded}
+                        <button
+                            type="button"
+                            disabled={busy}
+                            title={localize(
+                                picks
+                                    ? "downtime-dnd5e.Card.PickAndApprove"
+                                    : "downtime-dnd5e.Card.Approve",
+                            )}
+                            onclick={() =>
+                                onresolve(event.id, action.actionId, true)}
+                            ><i class="fas fa-check"></i>{picks
+                                ? ` ${localize("downtime-dnd5e.Card.Pick")}`
+                                : ""}</button
+                        >
+                    {/if}
                     <button
                         type="button"
                         disabled={busy}

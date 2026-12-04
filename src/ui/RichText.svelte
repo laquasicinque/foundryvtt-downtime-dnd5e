@@ -6,9 +6,13 @@
      */
     import { cleanRichText, enrichRichText } from "../foundry/richText";
 
-    type Props = { html: string };
+    type Props = {
+        html: string;
+        /** The actor the text belongs to: links and inline rolls resolve against it. */
+        actorUuid?: string | null;
+    };
 
-    const { html }: Props = $props();
+    const { html, actorUuid = null }: Props = $props();
 
     let enriched = $state<{ source: string; html: string } | null>(null);
     const content = $derived(
@@ -17,10 +21,11 @@
 
     $effect(() => {
         const source = html;
+        const relativeTo = actorUuid;
         let cancelled = false;
         const load = async () => {
             try {
-                const result = await enrichRichText(source);
+                const result = await enrichRichText(source, relativeTo);
                 if (!cancelled) enriched = { source, html: result };
             } catch {
                 // Keep showing the cleaned HTML.

@@ -1,5 +1,5 @@
 /** Activity roll adapters: how a dnd5e activity rolls for a tool method. */
-import type { RollLike } from "./rolls";
+import type { RollLike, RollMarker } from "./rolls";
 import type { RollSummary } from "./data";
 
 export interface ActivityRollResult {
@@ -13,7 +13,17 @@ export interface ActivityRollResult {
 export interface ActivityRollOption {
     /** Shown in the picker. */
     label: string;
-    roll: () => Promise<ActivityRollResult | null>;
+    /**
+     * Make the roll. Spread `marker` into the dnd5e roll config and set
+     * `forwardsMarker`, so the roll's chat message goes on the downtime card.
+     */
+    roll: (marker: RollMarker) => Promise<ActivityRollResult | null>;
+    /**
+     * `roll` passes `marker` to dnd5e. Without it, the actor's rolls made
+     * during `roll` are held back; the one `roll` returns goes on the card
+     * and the others post as usual.
+     */
+    forwardsMarker?: boolean;
 }
 
 export interface ActivityRollAdapter<Activity = unknown, Actor = unknown> {

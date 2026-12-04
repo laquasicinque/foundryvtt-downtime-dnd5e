@@ -16,6 +16,7 @@ import type { ActorView } from "../../../types/actors";
 import { item, milestone, skillMethod } from "../../helpers/fixtures";
 import { HistoryBuilder } from "../../helpers/HistoryBuilder";
 import type {
+    ItemRef,
     Requirement,
     RequirementTest,
     WhenUnmet,
@@ -465,5 +466,27 @@ describe("requirementProblems", () => {
                 refs,
             ),
         ).toEqual([]);
+    });
+
+    it("only blocks a missing milestone on the item being edited", () => {
+        const withOther: RefContext = {
+            ...refs,
+            sameStore: [...refs.sameStore, item({ id: "other" })],
+        };
+        const missingOn = (ref: ItemRef) =>
+            requirementProblems(
+                req({
+                    kind: "MILESTONE",
+                    ref,
+                    milestoneId: "missing",
+                    reached: true,
+                }),
+                t,
+                withOther,
+            ).map((x) => x.blocking);
+        expect(missingOn({ kind: "SELF" })).toEqual([true]);
+        expect(missingOn({ kind: "ITEM", id: "item1" })).toEqual([true]);
+        // Another item's: it just never counts as reached.
+        expect(missingOn({ kind: "ITEM", id: "other" })).toEqual([false]);
     });
 });

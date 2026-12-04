@@ -17,7 +17,9 @@ import { usageCount, usageSummary } from "../rules/usage";
 import type {
     ActionStatus,
     CountsAs,
+    HeldAction,
     Id,
+    ItemLocation,
     MethodEventData,
     MilestoneActionKind,
     MilestoneEventData,
@@ -205,11 +207,13 @@ export function buildMethodCard(
                         status,
                         statusLabel: options.t(STATUS_LABELS[status]),
                         message: resolveText(current.message, options.t),
+                        // As it fired, if recorded: that's what's approved.
                         gmPicks: isGmPicks(
                             actionRecipient(
-                                milestone?.actions.find(
-                                    (a) => a.id === stored.actionId,
-                                ),
+                                stored.held?.action ??
+                                    milestone?.actions.find(
+                                        (a) => a.id === stored.actionId,
+                                    ),
                             ),
                         ),
                     };
@@ -280,7 +284,8 @@ export interface ApprovalCandidate {
 /**
  * Actors the GM can pick from when approving a GM_PICKS action: the listed
  * actors, or every contributor with an actor, those passing the filter
- * marked eligible. null when the action isn't GM_PICKS.
+ * marked eligible. By the action as it fired, if that was recorded (it's
+ * what approving runs). null when the action isn't GM_PICKS.
  */
 export function approvalCandidates(
     item: TrackedItemData,
@@ -292,8 +297,9 @@ export function approvalCandidates(
             e.id === milestoneEventId && e.kind === "MILESTONE",
     );
     const milestone = item.milestones.find((m) => m.id === event?.milestoneId);
+    const held = event?.actions.find((a) => a.actionId === actionId)?.held;
     const recipient = actionRecipient(
-        milestone?.actions.find((a) => a.id === actionId),
+        held?.action ?? milestone?.actions.find((a) => a.id === actionId),
     );
     if (!event || !milestone || !recipient || !isGmPicks(recipient))
         return null;
@@ -306,9 +312,13 @@ export function approvalCandidates(
             }));
         case "CONTRIBUTORS": {
             // As of the firing: up to and including the cause, so every
-            // firing from one change offers the same contributors.
+            // firing from one change offers the same contributors. A firing
+            // a revert handed to a later edit has a cause after it, so the
+            // firing bounds the window.
             const cause = item.history.find((e) => e.id === event.causeEventId);
-            const windowEnd = cause ? cause.seq + 1 : event.seq;
+            const windowEnd = cause
+                ? Math.min(cause.seq + 1, event.seq)
+                : event.seq;
             const before = item.history.filter((e) => e.seq < windowEnd);
             const afterSeq =
                 recipient.filter.window === "SINCE_LAST_FIRE"
@@ -334,6 +344,83 @@ export function approvalCandidates(
                     stats: { net: c.net, attempts: c.attempts },
                 }));
         }
+        default:
+            return null;
+    }
+}
+
+/** Names of what a held action names, as the viewer knows them (null: unknown). */
+export interface HeldActionNames {
+    document(uuid: string): string | null;
+    actor(uuid: string): string | null;
+    item(location: ItemLocation): string | null;
+}
+
+/**
+ * What a held action will do once approved, as it fired (see `HeldAction`),
+ * for the GM deciding on it: what it grants or runs, and for whom. null for
+ * actions their label says all of.
+ */
+export function describeHeldAction(
+    held: HeldAction,
+    names: HeldActionNames,
+    t: Translate,
+): string | null {
+    const { action } = held;
+    const actors = (uuids: readonly string[]) =>
+        uuids.length > 0
+            ? uuids.map((uuid) => names.actor(uuid) ?? uuid).join(", ")
+            : t("downtime-dnd5e.Approval.Held.Nobody");
+    const recipient = actionRecipient(action);
+    const recipients = isGmPicks(recipient)
+        ? t("downtime-dnd5e.Approval.Held.GMPicks", {
+              recipients: actors(
+                  recipient?.type === "ACTOR"
+                      ? recipient.actorUuids
+                      : held.recipientUuids,
+              ),
+          })
+        : actors(held.recipientUuids);
+    const document = (uuid: string) => names.document(uuid) ?? uuid;
+    switch (action.kind) {
+        case "GRANT_ITEM":
+            return t("downtime-dnd5e.Approval.Held.GRANT_ITEM", {
+                source: document(action.sourceUuid),
+                quantity: action.quantity,
+                recipients,
+            });
+        case "APPLY_EFFECT":
+            return t("downtime-dnd5e.Approval.Held.APPLY_EFFECT", {
+                source: document(action.sourceUuid),
+                recipients,
+            });
+        case "ADD_TRACKED_ITEM":
+            return t("downtime-dnd5e.Approval.Held.ADD_TRACKED_ITEM", {
+                item: action.template.name,
+                where:
+                    action.store === "WORLD"
+                        ? t("downtime-dnd5e.ActionEditor.TheWorld")
+                        : action.store === "SAME"
+                          ? t("downtime-dnd5e.ActionEditor.ThisItemSStore")
+                          : recipients,
+            });
+        case "ADJUST_PROGRESS": {
+            const { target } = held;
+            const item =
+                target === undefined
+                    ? action.ref.kind === "ITEM"
+                        ? action.ref.id
+                        : null
+                    : target && (names.item(target) ?? target.itemId);
+            return t("downtime-dnd5e.Approval.Held.ADJUST_PROGRESS", {
+                item: item ?? t("downtime-dnd5e.Approval.Held.NoItem"),
+                delta: `${action.delta >= 0 ? "+" : ""}${action.delta}`,
+            });
+        }
+        case "MACRO":
+            return t("downtime-dnd5e.Approval.Held.MACRO", {
+                macro: document(action.macroUuid),
+            });
         default:
             return null;
     }

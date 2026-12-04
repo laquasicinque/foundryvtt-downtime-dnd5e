@@ -21,7 +21,7 @@ import type { I18nKey, Translate } from "../../types/i18n";
  *   change can fire several times (repeating downtimes: "every 8 hours, a batch").
  */
 export function milestoneHits(
-    milestone: MilestoneData,
+    milestone: Pick<MilestoneData, "match" | "at">,
     before: number,
     after: number,
 ): number {
@@ -47,34 +47,137 @@ export function hitsMilestone(
     return milestoneHits(milestone, before, after) > 0;
 }
 
+export interface MilestoneFiring {
+    milestone: MilestoneData;
+    /** EVERY: the multiple of its step this firing pays for. null otherwise. */
+    batchAt: number | null;
+}
+
+/**
+ * Where a repeating milestone's batches count from: the item's `peak`, or
+ * higher if a firing that still stands paid for a later batch (its cause was
+ * reverted, the firing kept).
+ */
+export function repeatFloor(
+    peak: number,
+    paidThrough: Readonly<Record<Id, number>>,
+    milestoneId: Id,
+): number {
+    return Math.max(peak, paidThrough[milestoneId] ?? peak);
+}
+
 /**
  * Milestone firings for this change, in definition order. A milestone appears
  * once per firing (EVERY can fire several times), capped by `maxTimes`.
- * `fires` is the current derived fire count per milestone. `peak` is the
- * item's derived `peak` before the change: EVERY pays only for multiples
- * above it, so a batch already reached doesn't pay again when progress dips
- * and comes back. A SET that lowers progress resets the peak.
+ * `fires` is the current derived fire count per milestone. `peak` and
+ * `paidThrough` are the item's derived values before the change: EVERY pays
+ * only for multiples above them (`repeatFloor`), so a batch already reached
+ * doesn't pay again when progress dips and comes back. A GM's SET that lowers
+ * progress resets both.
  */
-export function detectMilestones(
+export function detectFirings(
     milestones: MilestoneData[],
     before: number,
     after: number,
     fires: Record<Id, number>,
     peak: number = before,
-): MilestoneData[] {
+    paidThrough: Readonly<Record<Id, number>> = {},
+): MilestoneFiring[] {
     return milestones.flatMap((milestone) => {
         const already = fires[milestone.id] ?? 0;
-        const hits = milestoneHits(
-            milestone,
-            milestone.match === "EVERY" ? Math.max(before, peak) : before,
-            after,
-        );
+        const every = milestone.match === "EVERY";
+        const from = every
+            ? Math.max(before, repeatFloor(peak, paidThrough, milestone.id))
+            : before;
+        const hits = milestoneHits(milestone, from, after);
         const allowed =
             milestone.maxTimes === null
                 ? hits
                 : Math.max(0, Math.min(hits, milestone.maxTimes - already));
-        return Array.from({ length: allowed }, () => milestone);
+        // The first multiple above `from` (milestoneHits counts from there).
+        const firstBatch = every
+            ? Math.max(0, Math.floor(from / milestone.at)) + 1
+            : 0;
+        return Array.from({ length: allowed }, (_, i) => ({
+            milestone,
+            batchAt: every ? (firstBatch + i) * milestone.at : null,
+        }));
     });
+}
+
+/** The milestones of `detectFirings`, one entry per firing. */
+export function detectMilestones(
+    ...args: Parameters<typeof detectFirings>
+): MilestoneData[] {
+    return detectFirings(...args).map((firing) => firing.milestone);
+}
+
+/** Whether a milestone marks the item complete when it fires. */
+export function completesItem(milestone: MilestoneData): boolean {
+    return milestone.actions.some((action) => action.kind === "COMPLETE");
+}
+
+/** The milestones of `edited` that an edit added, or moved from where `previous` had them. */
+function movedOrAdded(
+    previous: readonly MilestoneData[],
+    edited: readonly MilestoneData[],
+): MilestoneData[] {
+    const placed = new Map(previous.map((m) => [m.id, m.at]));
+    return edited.filter((m) => placed.get(m.id) !== m.at);
+}
+
+/**
+ * What a GM's edit of an item's milestones (`previous` → `edited`) fires
+ * when saved, as if progress had crossed them: the "mark complete" CROSS
+ * milestones it moved or added to at or below progress (`value`, as the
+ * edit leaves it) that haven't fired, so lowering the target below
+ * progress completes the item. None if the item is complete already.
+ * Other milestones there don't fire (`waitingOnEdit`). The command saving
+ * the edit and the editor's warning both go by this.
+ */
+export function catchUpOnEdit(
+    previous: readonly MilestoneData[],
+    edited: readonly MilestoneData[],
+    value: number,
+    fires: Readonly<Record<Id, number>>,
+    completed: boolean,
+): MilestoneData[] {
+    if (completed) return [];
+    return movedOrAdded(previous, edited).filter(
+        (m) =>
+            m.match === "CROSS" &&
+            completesItem(m) &&
+            m.at <= value &&
+            (fires[m.id] ?? 0) === 0 &&
+            (m.maxTimes === null || m.maxTimes > 0),
+    );
+}
+
+/**
+ * The CROSS milestones a GM's edit moved or added to at or below progress
+ * that saving doesn't fire (all but `caughtUp`, see `catchUpOnEdit`) and
+ * that can still fire: they fire once progress drops below them and
+ * crosses them again. `before` and `after`: progress shown before the edit
+ * and as the edit leaves it (those a raised minimum jumps progress over
+ * fire when it's saved, so they aren't included).
+ */
+export function waitingOnEdit(
+    previous: readonly MilestoneData[],
+    edited: readonly MilestoneData[],
+    before: number,
+    after: number,
+    fires: Readonly<Record<Id, number>>,
+    caughtUp: readonly MilestoneData[],
+): MilestoneData[] {
+    const caught = new Set(caughtUp.map((m) => m.id));
+    const reached = Math.min(before, after);
+    return movedOrAdded(previous, edited).filter(
+        (m) =>
+            m.match === "CROSS" &&
+            !caught.has(m.id) &&
+            m.at <= reached &&
+            (m.maxTimes === null || (fires[m.id] ?? 0) < m.maxTimes),
+    );
 }
 
 /** The first repeating (EVERY) milestone, if the item has one. */
@@ -207,9 +310,15 @@ export function milestoneProblems(
             message: t(`${P}.AboveMax`, { max }),
             blocking: false,
         });
+    // Progress can't cross it from below: see catchUpOnEdit for what saving fires.
     if (milestone.match === "CROSS" && min !== null && milestone.at <= min)
         problems.push({
-            message: t(`${P}.CrossBelowMin`, { min, at: milestone.at }),
+            message: t(
+                completesItem(milestone)
+                    ? `${P}.CompleteBelowMin`
+                    : `${P}.CrossBelowMin`,
+                { min, at: milestone.at },
+            ),
             blocking: false,
         });
     if (milestone.match === "EXACT" && min !== null && milestone.at < min)

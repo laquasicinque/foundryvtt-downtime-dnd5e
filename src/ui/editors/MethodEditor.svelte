@@ -9,9 +9,10 @@
     import {
         changeMethodKind,
         dcFromRoll,
-        defaultResultTable,
         isDefaultResultTable,
         methodProblems,
+        setAsideBands,
+        swapDefaultResultTable,
         METHOD_KIND_LABELS,
     } from "../../model/authoring/editing";
     import type {
@@ -19,6 +20,7 @@
         DeltaSpec,
         MethodData,
         MethodKind,
+        ResultBand,
         ResultTable,
         ToolFallback,
         TrackedItemData,
@@ -69,35 +71,51 @@
         onchange({ ...$state.snapshot(method), ...fields } as MethodData);
     }
 
+    /**
+     * Bands a swap of default tables (DC cleared, kind changed) left out:
+     * swapping back gives them their ids again, for usage rules counting them.
+     */
+    let setAside: ResultBand[] = [];
+    function rememberSetAside(before: MethodData, after: MethodData) {
+        setAside = setAsideBands(before, after, setAside);
+    }
+
     function setKind(kind: MethodKind) {
-        onchange(
-            changeMethodKind(
-                $state.snapshot(method) as MethodData,
-                kind,
-                randomId,
-                localize,
-            ),
+        const before = $state.snapshot(method) as MethodData;
+        const after = changeMethodKind(
+            before,
+            kind,
+            randomId,
+            localize,
+            setAside,
         );
+        rememberSetAside(before, after);
+        onchange(after);
     }
 
     function setDc(value: string) {
         const dc = value.trim() === "" ? null : Number(value);
         if (dc !== null && !Number.isFinite(dc)) return;
-        const current = method as MethodData & {
+        const before = $state.snapshot(method) as MethodData & {
             dc: number | null;
             results: ResultTable;
         };
-        // Switching between "has a DC" and "no DC" swaps the default table, unless it was customised.
+        // Switching between "has a DC" and "no DC" swaps the default table,
+        // unless it was customised. Band ids carry over.
         const results =
-            isDefaultResultTable(current.results) &&
-            (current.dc === null) !== (dc === null)
-                ? defaultResultTable(
+            isDefaultResultTable(before.results) &&
+            (before.dc === null) !== (dc === null)
+                ? swapDefaultResultTable(
+                      before.results,
                       dc !== null,
                       randomId,
                       dcFromRoll(method.kind),
+                      setAside,
                   )
-                : current.results;
-        patch({ dc, results });
+                : before.results;
+        const after = { ...before, dc, results } as MethodData;
+        rememberSetAside(before, after);
+        onchange(after);
     }
 
     function setFallback(kind: string, key: string) {

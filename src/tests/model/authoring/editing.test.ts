@@ -11,6 +11,7 @@ import {
     describeCondition,
     ensureOtherwise,
     groupByCategory,
+    mergeCategories,
     insertBand,
     moveBand,
     newConditionalBand,
@@ -33,17 +34,28 @@ import {
     isDefaultResultTable,
     methodProblems,
     withoutMethodReferences,
+    setAsideBands,
+    swapDefaultResultTable,
+    editorChanges,
 } from "../../../model/authoring/editing";
 import { parseTrackedItem } from "../../../model/storage/normalize/item";
 import { naturalOf, toClientRoll } from "../../../model/rules/rolls";
-import { counterIds, item, skillMethod } from "../../helpers/fixtures";
+import {
+    counterIds,
+    item,
+    milestone as completion,
+    skillMethod,
+} from "../../helpers/fixtures";
 import { HistoryBuilder } from "../../helpers/HistoryBuilder";
 import type {
     CheckMethodData,
     MethodData,
+    MethodKind,
     MilestoneAction,
     Recipient,
+    ResultBand,
     ResultTable,
+    TrackedItemData,
 } from "../../../types/data";
 
 const ids = () => counterIds("e");
@@ -236,6 +248,61 @@ describe("groupByCategory", () => {
             ["c2", ["a"]],
             [null, ["b", "d"]],
         ]);
+    });
+});
+
+describe("mergeCategories", () => {
+    const category = (id: string, name = id) => ({
+        id,
+        name,
+        description: "",
+    });
+    const original = [category("a"), category("b"), category("c")];
+
+    it("keeps what changed elsewhere since the editor opened", () => {
+        // Here: b renamed, c removed, d added after a.
+        const edited = [category("a"), category("d"), category("b", "Bee")];
+        // Elsewhere: a renamed, e added at the top.
+        const current = [
+            category("e"),
+            category("a", "Ay"),
+            category("b"),
+            category("c"),
+        ];
+        expect(mergeCategories(original, edited, current)).toEqual([
+            category("e"),
+            category("a", "Ay"),
+            category("d"),
+            category("b", "Bee"),
+        ]);
+    });
+
+    it("doesn't bring back what was removed elsewhere", () => {
+        const edited = [category("a"), category("b", "Bee"), category("c")];
+        expect(
+            mergeCategories(original, edited, [category("a"), category("c")]),
+        ).toEqual([category("a"), category("c")]);
+    });
+
+    it("takes the editor's order if it moved any, else the stored one", () => {
+        const current = [
+            category("c"),
+            category("a"),
+            category("x"),
+            category("b"),
+        ];
+        // Moved here: the editor's order, with x after a as stored.
+        expect(
+            mergeCategories(
+                original,
+                [category("b"), category("a"), category("c")],
+                current,
+            ).map((c) => c.id),
+        ).toEqual(["b", "a", "x", "c"]);
+        // Not moved here: the stored order.
+        expect(
+            mergeCategories(original, original, current).map((c) => c.id),
+        ).toEqual(["c", "a", "x", "b"]);
     });
 });
 
@@ -506,13 +573,22 @@ describe("duplicateData", () => {
             name: "Fletch",
             history: new HistoryBuilder().method("e1", 1).events,
             methods: [skillMethod()],
+            // A milestone action added it; the copy wasn't.
+            createdBy: {
+                store: { kind: "WORLD" },
+                itemId: "maker",
+                milestoneEventId: "m1",
+                actionId: "add",
+            },
         });
-        const copy = duplicateData(source);
+        const copy = duplicateData(source, t);
         expect(copy.name).toBe("Fletch (copy)");
         expect(copy.methods).toEqual(source.methods);
         expect(copy).not.toHaveProperty("id");
         expect(copy).not.toHaveProperty("history");
         expect(copy).not.toHaveProperty("quarantine");
+        expect(copy).not.toHaveProperty("createdBy");
+        expect(templateFrom(source)).not.toHaveProperty("createdBy");
     });
 });
 
@@ -564,6 +640,46 @@ describe("moveMethod", () => {
         const copied = moveMethod(a(), target, "m1", 5, true, counterIds("n"));
         expect(ids(copied.source)).toEqual(["m1", "m2", "m3"]);
         expect(ids(copied.target)).toEqual(["m2", "n1"]);
+    });
+
+    it("gives copies new requirement ids, and moved ones where taken", () => {
+        const requirement = (id: string) => ({
+            id,
+            whenUnmet: "HIDE" as const,
+            hint: null,
+            test: {
+                kind: "PROGRESS" as const,
+                ref: { kind: "ITEM" as const, id: "x" },
+                op: "gte" as const,
+                value: 1,
+            },
+        });
+        const src = item({
+            id: "a",
+            requirements: [requirement("r0")],
+            methods: [
+                skillMethod({ id: "m1", requirements: [requirement("r1")] }),
+                skillMethod({ id: "m2", requirements: [requirement("r0")] }),
+            ],
+        });
+        const reqIds = (i: typeof src, methodId: string) =>
+            i.methods
+                .find((m) => m.id === methodId)!
+                .requirements.map((r) => r.id);
+
+        const copied = moveMethod(src, src, "m1", 1, true, counterIds("n"));
+        expect(ids(copied.target)).toEqual(["m1", "n1", "m2"]);
+        expect(reqIds(copied.target, "m1")).toEqual(["r1"]);
+        expect(reqIds(copied.target, "n1")).toEqual(["n2"]);
+
+        // A reorder keeps them.
+        const reordered = moveMethod(src, src, "m1", 2, false, counterIds("n"));
+        expect(reqIds(reordered.target, "m1")).toEqual(["r1"]);
+
+        // Moved into an item that already uses the id: renamed there.
+        const target = item({ id: "b", requirements: [requirement("r1")] });
+        const moved = moveMethod(src, target, "m1", 0, false, counterIds("n"));
+        expect(reqIds(moved.target, "m1")).toEqual(["n1"]);
     });
 });
 
@@ -652,6 +768,208 @@ describe("tool methods without a DC", () => {
         const custom = defaultResultTable(true, ids());
         custom.bands[0]!.effect = { delta: { kind: "STATIC", value: 2 } };
         expect(isDefaultResultTable(custom)).toBe(false);
+    });
+
+    const bandIds = (table: ResultTable) => table.bands.map((b) => b.id);
+    const shape = (table: ResultTable) =>
+        table.bands.map(({ id: _id, ...band }) => band);
+
+    it("keeps band ids when the DC is cleared or set again", () => {
+        const withDc = defaultResultTable(true, counterIds("a"));
+        // No DC: adding the total is the success now, and keeps its id.
+        const noDc = swapDefaultResultTable(withDc, false, counterIds("n"));
+        expect(shape(noDc)).toEqual(shape(defaultResultTable(false, ids())));
+        expect(bandIds(noDc)).toEqual(["a1"]);
+        expect(
+            bandIds(swapDefaultResultTable(noDc, true, counterIds("n"))),
+        ).toEqual(["a1", "n1"]);
+        // A tool's: the DC bands keep theirs both ways.
+        const tool = swapDefaultResultTable(
+            withDc,
+            false,
+            counterIds("n"),
+            true,
+        );
+        expect(shape(tool)).toEqual(
+            shape(defaultResultTable(false, ids(), true)),
+        );
+        expect(bandIds(tool)).toEqual(["a1", "a2", "n1"]);
+        expect(bandIds(swapDefaultResultTable(tool, true, ids()))).toEqual([
+            "a1",
+            "a2",
+        ]);
+        // With the bands the first swap left out, typing the DC back restores all.
+        expect(
+            bandIds(
+                swapDefaultResultTable(noDc, true, ids(), false, [
+                    withDc.bands[1]!,
+                ]),
+            ),
+        ).toEqual(["a1", "a2"]);
+    });
+
+    it("gives a check method changed to or from a tool that kind's default table", () => {
+        const skill = {
+            ...(defaultMethod("SKILL", ids(), t) as CheckMethodData),
+            dc: null,
+            results: defaultResultTable(false, counterIds("r")),
+        };
+        const tool = changeMethodKind(
+            skill,
+            "TOOL",
+            ids(),
+            t,
+        ) as CheckMethodData;
+        expect(shape(tool.results)).toEqual(
+            shape(defaultResultTable(false, ids(), true)),
+        );
+        expect(tool.results.bands.at(-1)!.id).toBe("r1");
+        const back = changeMethodKind(
+            tool,
+            "SKILL",
+            ids(),
+            t,
+        ) as CheckMethodData;
+        expect(back.results).toEqual(skill.results);
+        // A table of its own stays as it is.
+        const custom = {
+            ...skill,
+            results: { bands: [{ ...skill.results.bands[0]!, label: "Mine" }] },
+        };
+        expect(
+            (changeMethodKind(custom, "TOOL", ids(), t) as CheckMethodData)
+                .results,
+        ).toEqual(custom.results);
+    });
+
+    describe("in any order of DC and kind changes", () => {
+        // What the method editor does: every change gets the bands set aside
+        // so far, and remembers the ones it leaves out.
+        type State = { method: MethodData; setAside: ResultBand[] };
+        const newId = counterIds("n");
+        const bandsOf = (method: MethodData) =>
+            "results" in method && method.results ? method.results.bands : [];
+        const idsOf = (state: State) => bandsOf(state.method).map((b) => b.id);
+        const shapeOf = (method: MethodData) =>
+            JSON.stringify(bandsOf(method).map(({ id: _id, ...band }) => band));
+        const step = (state: State, after: MethodData): State => ({
+            method: after,
+            setAside: setAsideBands(state.method, after, state.setAside),
+        });
+        const setKind = (state: State, kind: MethodKind) =>
+            step(
+                state,
+                changeMethodKind(state.method, kind, newId, t, state.setAside),
+            );
+        const setDc = (state: State, dc: number | null) => {
+            const method = state.method;
+            if (!("dc" in method)) return state;
+            const swap =
+                isDefaultResultTable(method.results) &&
+                (method.dc === null) !== (dc === null);
+            return step(state, {
+                ...method,
+                dc,
+                results: swap
+                    ? swapDefaultResultTable(
+                          method.results,
+                          dc !== null,
+                          newId,
+                          dcFromRoll(method.kind),
+                          state.setAside,
+                      )
+                    : method.results,
+            });
+        };
+        const changes: [string, (state: State) => State][] = [
+            ["no DC", (state) => setDc(state, null)],
+            ["DC 10", (state) => setDc(state, 10)],
+            ...(
+                [
+                    "SKILL",
+                    "ABILITY",
+                    "TOOL",
+                    "FIXED",
+                    "MANUAL",
+                    "MACRO",
+                ] as const
+            ).map(
+                (kind) =>
+                    [kind, (state: State) => setKind(state, kind)] as [
+                        string,
+                        (state: State) => State,
+                    ],
+            ),
+        ];
+        const skill = () => ({
+            method: defaultMethod("SKILL", counterIds("a"), t),
+            setAside: [],
+        });
+
+        it("gives the DC band its id back after the total took it", () => {
+            // Clearing the DC gives "add the total" the DC band's id (a2); a
+            // tool without a DC has both, and the DC band gets a2 back.
+            let state = setDc(skill(), null);
+            expect(idsOf(state)).toEqual(["a2"]);
+            state = setKind(state, "TOOL");
+            expect(idsOf(state).slice(0, 2)).toEqual(["a2", "a3"]);
+            state = setKind(setDc(state, 10), "SKILL");
+            expect(idsOf(state)).toEqual(["a2", "a3"]);
+        });
+
+        it("keeps band ids through a kind without results", () => {
+            for (const kind of ["FIXED", "MANUAL", "MACRO"] as const)
+                expect(idsOf(setKind(setKind(skill(), kind), "SKILL"))).toEqual(
+                    ["a2", "a3"],
+                );
+        });
+
+        it("never repeats an id, and gives a table back its ids", () => {
+            const starts: State[] = [
+                skill(),
+                {
+                    method: {
+                        ...(defaultMethod(
+                            "TOOL",
+                            counterIds("a"),
+                            t,
+                        ) as CheckMethodData),
+                        dc: null,
+                        results: defaultResultTable(
+                            false,
+                            counterIds("b"),
+                            true,
+                        ),
+                    },
+                    setAside: [],
+                },
+            ];
+            const problems: string[] = [];
+            for (const start of starts) {
+                const walk = (state: State, path: string, depth: number) => {
+                    const ids = idsOf(state);
+                    if (new Set(ids).size !== ids.length)
+                        problems.push(`${path}: repeated ids ${ids.join()}`);
+                    if (
+                        state.method.kind === start.method.kind &&
+                        shapeOf(state.method) === shapeOf(start.method) &&
+                        ids.join() !== idsOf(start).join()
+                    )
+                        problems.push(
+                            `${path}: ${ids.join()} not ${idsOf(start).join()}`,
+                        );
+                    if (state.setAside.length > 8)
+                        problems.push(
+                            `${path}: ${state.setAside.length} aside`,
+                        );
+                    if (depth === 0) return;
+                    for (const [name, change] of changes)
+                        walk(change(state), `${path} > ${name}`, depth - 1);
+                };
+                walk(start, start.method.kind, 5);
+            }
+            expect(problems.slice(0, 5)).toEqual([]);
+        });
     });
 });
 
@@ -811,5 +1129,111 @@ describe("withoutMethodReferences", () => {
         expect(fixed!.actions[1]).toEqual(milestone.actions[1]);
         // Nothing to change: the same milestones come back.
         expect(withoutMethodReferences([milestone], "c")[0]).toEqual(milestone);
+        // Only that method: kept (past uses only), since none would mean any method.
+        const [narrowed] = withoutMethodReferences(
+            withoutMethodReferences([milestone], "a"),
+            "b",
+        );
+        expect(
+            (narrowed!.actions[0] as { recipient: Recipient }).recipient,
+        ).toMatchObject({ filter: { methodIds: ["b"] } });
+    });
+});
+
+describe("editorChanges", () => {
+    const original = item({ methods: [skillMethod({ id: "m1" })] });
+    const edit = (changes: Partial<TrackedItemData>): TrackedItemData => ({
+        ...structuredClone(original),
+        ...changes,
+    });
+
+    it("sends only the fields the editor changed", () => {
+        // Meanwhile, elsewhere: the method moved out and a category set.
+        const current = { ...original, methods: [], categoryId: "c1" };
+        expect(
+            editorChanges(original, edit({ name: "Renamed" }), current),
+        ).toEqual({ changes: { name: "Renamed" }, conflicts: [] });
+        // In any key order; never identity or history.
+        const same = edit({
+            progress: { max: 10, min: 0, target: 10 },
+            history: new HistoryBuilder().method("e1", 1).events,
+        });
+        expect(editorChanges(original, same, current).changes).toEqual({});
+    });
+
+    it("flags fields changed both here and elsewhere", () => {
+        const edited = edit({ methods: [] });
+        const current = {
+            ...original,
+            methods: [...original.methods, skillMethod({ id: "m2" })],
+        };
+        expect(editorChanges(original, edited, current)).toEqual({
+            changes: { methods: [] },
+            conflicts: ["methods"],
+        });
+        // The same change on both sides loses nothing.
+        expect(
+            editorChanges(original, edited, { ...original, methods: [] })
+                .conflicts,
+        ).toEqual([]);
+    });
+
+    it("doesn't take ids given on each read for a change elsewhere", () => {
+        // A band stored without an id gets a new one every time it's read.
+        const stored = structuredClone(original) as unknown as {
+            methods: { results: { bands: { id?: string }[] } }[];
+        };
+        delete stored.methods[0]!.results.bands[1]!.id;
+        const read = (() => {
+            const randomId = counterIds("gen");
+            return () => parseTrackedItem(stored, { randomId, t }).value!;
+        })();
+        const opened = read();
+        const methods = structuredClone(opened.methods);
+        methods[0]!.name = "Renamed";
+        const current = read();
+        expect(current.methods).not.toEqual(opened.methods);
+        expect(editorChanges(opened, { ...opened, methods }, current)).toEqual({
+            changes: { methods },
+            conflicts: [],
+        });
+        // A real change elsewhere still counts.
+        (current.methods[0] as CheckMethodData).results.bands[0]!.label =
+            "Great";
+        expect(
+            editorChanges(opened, { ...opened, methods }, current).conflicts,
+        ).toEqual(["methods"]);
+    });
+
+    it("saves the target and milestones together over a change elsewhere", () => {
+        const goal = item({ milestones: [completion()] });
+        // Elsewhere: the target and its completion milestone moved to 15.
+        const current = {
+            ...goal,
+            progress: { target: 15, min: 0, max: 15 },
+            milestones: [completion({ at: 15 })],
+        };
+        // Here, the minimum only: the milestones go with it.
+        const lowered = { ...goal, progress: { target: 10, min: -5, max: 10 } };
+        expect(editorChanges(goal, lowered, current)).toEqual({
+            changes: {
+                progress: lowered.progress,
+                milestones: goal.milestones,
+            },
+            conflicts: ["progress", "milestones"],
+        });
+        // Here, a milestone only: the target goes with it.
+        const more = {
+            ...goal,
+            milestones: [...goal.milestones, completion({ id: "ms2", at: 5 })],
+        };
+        expect(editorChanges(goal, more, current)).toEqual({
+            changes: { progress: goal.progress, milestones: more.milestones },
+            conflicts: ["progress", "milestones"],
+        });
+        // Nothing of either changed elsewhere: only what changed here.
+        expect(
+            editorChanges(goal, lowered, { ...goal, name: "Renamed" }),
+        ).toEqual({ changes: { progress: lowered.progress }, conflicts: [] });
     });
 });

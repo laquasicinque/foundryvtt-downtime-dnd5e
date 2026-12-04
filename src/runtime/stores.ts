@@ -33,6 +33,7 @@ import {
     actorFromUuidSync,
     baseActor,
     isTokenActor,
+    worldActors,
 } from "../foundry/actors";
 import {
     createEmbedded,
@@ -64,6 +65,7 @@ import {
     migrateV1Data,
     ownModuleFlags,
     storeFlagKey,
+    worldHasV1Data,
 } from "./migration";
 import { getOrInsertComputed } from "../lib/collections";
 import { isRecord } from "../lib/values";
@@ -90,6 +92,17 @@ function applyOps(
         else deleteInUpdate(update, key);
     }
 }
+
+/**
+ * Foundry skipped a store write: a hook (a module's or the system's) vetoed
+ * it, or its data didn't validate. Foundry only logs that, so it's thrown
+ * here: the command fails rather than count on what wasn't saved.
+ */
+const writeSkipped = () =>
+    new CommandError(
+        "FAILED",
+        localized("downtime-dnd5e.Error.StoreWriteSkipped"),
+    );
 
 const cache = new Map<string, { stamp: string; snapshot: StoreSnapshot }>();
 
@@ -208,13 +221,19 @@ async function commitActorStore(
             [...items.values()],
             commit.order ?? snapshot.order,
         );
-        await updateDocument(actor, {
-            [ACTOR_STORE_PATH]: actorCollection({
+        // A replacement, like the migration's: never merged with a store
+        // written meanwhile.
+        const update: Record<string, unknown> = {};
+        replaceInUpdate(
+            update,
+            ACTOR_STORE_PATH,
+            actorCollection({
                 items: ordered,
                 categories: commit.categories ?? snapshot.categories,
                 issues: [],
             }),
-        });
+        );
+        if (!(await updateDocument(actor, update))) throw writeSkipped();
         return;
     }
 
@@ -240,7 +259,7 @@ async function commitActorStore(
         update[`${ACTOR_STORE_PATH}.categories`] = commit.categories;
     if (Object.keys(update).length > 0) {
         update[`${ACTOR_STORE_PATH}.schemaVersion`] = SCHEMA_VERSION;
-        await updateDocument(actor, update);
+        if (!(await updateDocument(actor, update))) throw writeSkipped();
     }
 }
 
@@ -273,21 +292,38 @@ function pageItemId(page: JournalEntryPage, data: unknown): string {
     return typeof id === "string" ? id : page.id;
 }
 
+/** Plain code-unit order: the same on every client, whatever its locale. */
+const comparePageIds = (a: JournalEntryPage, b: JournalEntryPage) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+
+export interface WorldPageEntry {
+    key: string;
+    page: JournalEntryPage;
+    raw: unknown;
+}
+
 /**
  * The world journal's item pages in page order, each with the item id it
  * holds. Reads, writes and the repair tool all resolve items through this
  * (with `decodeTrackedItems`), so they agree on which page holds an item
- * when several claim the same id: the first readable one.
+ * when several claim the same id: the first readable one. Pages are ordered
+ * by sort, then page id (the same on every client), and pages claiming one
+ * id sit together at the place of the first. Re-sorting keeps the page
+ * holding an item ahead of the others claiming it (`commitWorldStore`), so
+ * which one holds it doesn't change.
  */
-export function worldPageEntries(
-    journal: JournalEntry,
-): { key: string; page: JournalEntryPage; raw: unknown }[] {
-    return journalPages(journal)
-        .sort((a, b) => a.sort - b.sort)
-        .flatMap((page) => {
-            const raw = pageTrackedItemData(page);
-            return raw ? [{ key: pageItemId(page, raw), page, raw }] : [];
-        });
+export function worldPageEntries(journal: JournalEntry): WorldPageEntry[] {
+    const byKey = new Map<string, WorldPageEntry[]>();
+    const pages = journalPages(journal).sort(
+        (a, b) => a.sort - b.sort || comparePageIds(a, b),
+    );
+    for (const page of pages) {
+        const raw = pageTrackedItemData(page);
+        if (!raw) continue;
+        const key = pageItemId(page, raw);
+        getOrInsertComputed(byKey, key, () => []).push({ key, page, raw });
+    }
+    return [...byKey.values()].flat();
 }
 
 /** Foundry refuses a page without a name. */
@@ -376,12 +412,28 @@ function readWorldStore(): StoreSnapshot | null {
     return journal ? readWorld(journal).snapshot : null;
 }
 
+/** Refusal to write the world store before its V1 data is migrated. */
+const worldNotMigrated = () =>
+    localized("downtime-dnd5e.Error.WorldNotMigrated");
+
 async function commitWorldStore(commit: StoreCommit) {
-    const journal = getWorldJournal() ?? (await createWorldJournal());
+    let journal = getWorldJournal();
+    if (!journal) {
+        // The journal marks the world as migrated: creating it here would
+        // leave the V1 world data unconverted for good.
+        if (worldHasV1Data())
+            throw new CommandError("LOCKED", worldNotMigrated());
+        journal = await createWorldJournal();
+    }
     const pages = journalPages(journal);
-    // Only the pages items were read from: an unreadable page, or a later one
-    // repeating an id, is left alone (the repair tool shows it).
+    // Only the pages items were read from are written: an unreadable page,
+    // or a later one repeating an id, is left alone (the repair tool shows
+    // it). Deletes and re-sorts cover every page claiming the item's id, so
+    // none is left to take its place.
     const { pageByItem } = readWorld(journal);
+    const claims = new Map<string, JournalEntryPage[]>();
+    for (const { key, page } of worldPageEntries(journal))
+        getOrInsertComputed(claims, key, () => []).push(page);
     const sortFor = (id: string, fallback: number) => {
         const index = commit.order?.indexOf(id) ?? -1;
         return index >= 0 ? (index + 1) * 100 : fallback;
@@ -398,7 +450,7 @@ async function commitWorldStore(commit: StoreCommit) {
         const id = (after ?? before)!.id;
         const page = pageByItem.get(id);
         if (!after) {
-            if (page) deletes.push(page.id);
+            for (const claim of claims.get(id) ?? []) deletes.push(claim.id);
             continue;
         }
         if (!page) {
@@ -426,22 +478,44 @@ async function commitWorldStore(commit: StoreCommit) {
     if (commit.order) {
         for (const [itemId, page] of pageByItem) {
             const sort = sortFor(itemId, page.sort);
-            if (sort !== page.sort) updateFor(page).sort = sort;
+            // The page holding the item first, the others claiming it just
+            // after, so the same page still holds it once re-sorted.
+            const others = (claims.get(itemId) ?? []).filter(
+                (claim) => claim.id !== page.id,
+            );
+            for (const [index, claim] of [page, ...others].entries())
+                if (sort + index !== claim.sort && !deletes.includes(claim.id))
+                    updateFor(claim).sort = sort + index;
         }
     }
 
-    if (deletes.length)
-        await deleteEmbedded(journal, "JournalEntryPage", deletes);
-    if (updates.size)
-        await updateEmbedded(journal, "JournalEntryPage", [
+    // Each write must be saved whole (see `writeSkipped`); a later one isn't
+    // tried once one isn't.
+    if (
+        deletes.length &&
+        !(await deleteEmbedded(journal, "JournalEntryPage", deletes))
+    )
+        throw writeSkipped();
+    if (
+        updates.size &&
+        !(await updateEmbedded(journal, "JournalEntryPage", [
             ...updates.values(),
-        ]);
-    if (creates.length)
-        await createEmbedded(journal, "JournalEntryPage", creates);
-    if (commit.categories)
-        await updateDocument(journal, {
+        ]))
+    )
+        throw writeSkipped();
+    if (
+        creates.length &&
+        (await createEmbedded(journal, "JournalEntryPage", creates)).length <
+            creates.length
+    )
+        throw writeSkipped();
+    if (
+        commit.categories &&
+        !(await updateDocument(journal, {
             [`${JOURNAL_STORE_PATH}.categories`]: commit.categories,
-        });
+        }))
+    )
+        throw writeSkipped();
 }
 
 // ── Public ───────────────────────────────────────────────────────────────────
@@ -468,8 +542,15 @@ export function readStoreSync(store: StoreRef): StoreSnapshot | null {
 /** Backend used by the GM command executor. */
 export const foundryStores: StoreBackend = {
     async load(store) {
-        if (store.kind === "WORLD")
-            return readWorldStore() ?? { items: [], categories: [], order: [] };
+        if (store.kind === "WORLD") {
+            const snapshot = readWorldStore();
+            if (snapshot) return snapshot;
+            const empty = { items: [], categories: [], order: [] };
+            // Refused up front, before any store is written (see commitWorldStore).
+            return worldHasV1Data()
+                ? { ...empty, readOnly: worldNotMigrated() }
+                : empty;
+        }
         const actor = await actorFromUuid(store.actorUuid);
         const snapshot = readActorStore(actor);
         return snapshot && actor && inLockedCompendium(actor)
@@ -501,5 +582,15 @@ export const foundryStores: StoreBackend = {
         }
         if (store.kind === "WORLD") worldRead = null;
         else cache.delete(`actor:${store.actorUuid}`);
+    },
+    async storesWith(itemId) {
+        const has = (snapshot: StoreSnapshot | null) =>
+            !!snapshot?.items.some((item) => item.id === itemId);
+        const found: StoreRef[] = [];
+        if (has(readWorldStore())) found.push({ kind: "WORLD" });
+        for (const actor of worldActors())
+            if (actor.uuid && has(readActorStore(actor)))
+                found.push({ kind: "ACTOR", actorUuid: actor.uuid });
+        return found;
     },
 };

@@ -76,7 +76,9 @@ const SET_ASIDE_LISTS = new Set(["methods", "milestones", "requirements"]);
 /**
  * Operations to go from `before` to `after` for one item: appended/changed
  * events are written individually, config fields are written when changed.
- * Events are immutable, except `dismissed` and `note`, which are rewritten.
+ * Events are immutable, except `dismissed` and `note`, and a MILESTONE
+ * event's `causeEventId` and `milestone.at` when a revert hands the firing to
+ * a later edit; changed events are rewritten.
  *
  * What the normaliser did on read is only in memory: entries set aside from a
  * list, and `hidden` forced on by an unreadable requirement. Writing such a

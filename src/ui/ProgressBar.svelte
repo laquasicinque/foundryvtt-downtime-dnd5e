@@ -7,6 +7,7 @@
      */
     import type { TrackedItem } from "../domain/TrackedItem";
     import {
+        repeatFloor,
         repeatingMilestone,
         repeatProgress,
     } from "../model/rules/milestones";
@@ -29,7 +30,15 @@
         if (!milestone) return null;
         return {
             // From the peak, so the bar fills towards the next batch that pays.
-            ...repeatProgress(item.value, milestone.at, item.state.peak),
+            ...repeatProgress(
+                item.value,
+                milestone.at,
+                repeatFloor(
+                    item.state.peak,
+                    item.state.paidThrough,
+                    milestone.id,
+                ),
+            ),
             made: item.state.milestoneFires[milestone.id] ?? 0,
             label:
                 milestone.label || localize("downtime-dnd5e.ProgressBar.Batch"),

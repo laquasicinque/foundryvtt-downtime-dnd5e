@@ -6,7 +6,11 @@
      * destination, the mode or any choice; nothing breaks silently.
      */
     import { isCharacterOrNpc } from "../../dnd5e/actors";
-    import { hasPlayerOwner, worldActors } from "../../foundry/actors";
+    import {
+        actorFromUuidSync,
+        hasPlayerOwner,
+        worldActors,
+    } from "../../foundry/actors";
     import { notifyInfo } from "../../foundry/notifications";
     import { escapeHTML as escape } from "../../foundry/utils";
     import { untrack } from "svelte";
@@ -96,9 +100,12 @@
             destinations.find((d) => d.key === destKey)?.ref ??
             WORLD_STORE,
     );
+    // A drop can target an actor that isn't listed (e.g. a token's).
     const destLabel = $derived(
         destinations.find((d) => d.key === storeKey(dest))?.label ??
-            "another character",
+            ((dest.kind === "ACTOR" &&
+                actorFromUuidSync(dest.actorUuid)?.name) ||
+                localize("downtime-dnd5e.Transfer.AnotherCharacter")),
     );
     const same = $derived(storeKey(dest) === storeKey(source));
 

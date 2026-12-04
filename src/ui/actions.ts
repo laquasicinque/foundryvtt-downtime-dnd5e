@@ -8,6 +8,7 @@ import type { AnyMethod } from "../domain/Method";
 import {
     ACTION_KIND_LABELS,
     duplicateData,
+    mergeCategories,
     placeInOrder,
 } from "../model/authoring/editing";
 import type { RevertBlocker, RevertPlan } from "../types/revert";
@@ -57,6 +58,14 @@ export async function nudgeProgress(item: TrackedItem, delta: number) {
 /** GM: set progress to `value` without a prompt (the progress bar's inline field). */
 export async function setProgressTo(item: TrackedItem, value: number) {
     await guarded(item.name, () => item.set(value));
+}
+
+/** GM: add the sample downtimes to the actor and the world. */
+export async function createSampleDowntimes(actorUuid: string) {
+    await guarded(
+        localize("downtime-dnd5e.DowntimeTab.AddSampleDowntimes"),
+        () => v3Api.createSampleDowntimes(actorUuid),
+    );
 }
 
 export const BLOCKER_TEXT: Record<RevertBlocker["kind"], I18nKey> = {
@@ -179,7 +188,7 @@ export async function duplicateTrackedItem(
         quiet?: boolean;
     } = {},
 ) {
-    const data = duplicateData(item.data as TrackedItemData);
+    const data = duplicateData(item.data as TrackedItemData, localize);
     if (options.categoryId !== undefined) data.categoryId = options.categoryId;
     const created = await guarded(item.name, () =>
         v3Api.createItem(item.store, data),
@@ -299,15 +308,26 @@ export async function createTrackedItem(
     openNewTrackedItemEditor(store, categoryId);
 }
 
-/** Save a store's categories; false (after a warning) if that failed. */
+/**
+ * Save the edits a categories editor made to a store's categories since it
+ * opened (`original` → `edited`), onto those stored now (`mergeCategories`);
+ * false (after a warning) if that failed.
+ */
 export async function saveCategories(
     store: StoreRef,
-    categories: CategoryData[],
+    original: CategoryData[],
+    edited: CategoryData[],
 ): Promise<boolean> {
     const saved = await guarded(
         localize("downtime-dnd5e.Category.Title"),
         async () => {
-            await v3Api.setCategories(store, categories);
+            const current = (await v3Api.getCategories(store)).map((category) =>
+                category.toJSON(),
+            );
+            await v3Api.setCategories(
+                store,
+                mergeCategories(original, edited, current),
+            );
             return true;
         },
     );

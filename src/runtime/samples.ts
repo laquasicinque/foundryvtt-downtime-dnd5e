@@ -8,9 +8,19 @@ import {
     compendiumItemUuid,
     createWorldItem,
     firstEffectUuid,
+    sampleWorldItem,
+    upgradeSampleItem,
     worldItemByName,
 } from "../foundry/items";
-import { createScriptMacro, macroByName } from "../foundry/macros";
+import { ownership } from "../foundry/journals";
+import {
+    createScriptMacro,
+    macroByName,
+    SAMPLE_FLAG,
+    sampleMacro,
+    upgradeSampleMacro,
+} from "../foundry/macros";
+import { CONSTANTS } from "../constants";
 import { localize } from "../foundry/i18n";
 import { notifyInfo } from "../foundry/notifications";
 import { isGM } from "../foundry/users";
@@ -41,39 +51,88 @@ const undoCelebrateMacroName = () =>
 const effectSourceName = () =>
     localize("downtime-dnd5e.Sample.Docs.EffectSource");
 
+const PROGRESS_COMMAND =
+    '// Downtime sample: return a number to add to progress.\nreturn (await new Roll("1d4").evaluate()).total;';
+
+/**
+ * The sample MACRO method's macro, found (`sampleMacro`) or created.
+ * Resolves to its name, which the method uses. It runs on the user's own
+ * client, so players have limited ownership of it (needed to run a macro).
+ * A macro of that name the module didn't make is used as it is.
+ */
 async function ensureSampleMacro(): Promise<string | null> {
+    const key = "progressMacro";
     const name = sampleMacroName();
+    const options = { defaultOwnership: "LIMITED" } as const;
+    const ours = sampleMacro(key, name, PROGRESS_COMMAND);
+    if (ours) {
+        await upgradeSampleMacro(ours, key, options);
+        return ours.name;
+    }
     if (macroByName(name)) return name;
-    const created = await createScriptMacro({
-        name,
-        img: "icons/svg/dice-target.svg",
-        command:
-            '// Downtime sample: return a number to add to progress.\nreturn (await new Roll("1d4").evaluate()).total;',
-    });
+    const created = await createScriptMacro(
+        { name, img: "icons/svg/dice-target.svg", command: PROGRESS_COMMAND },
+        { ...options, sample: key },
+    );
     return created ? name : null;
 }
 
-/** A world macro by name, created with `command` if missing. Resolves to its uuid. */
+/**
+ * A milestone macro sample, found (`sampleMacro`) or created; resolves to
+ * its uuid. Allowed for actors' items (see `allowsActorItems`): the
+ * macro-action sample is a character's item, and a GM (running this) made
+ * the macro. One made before that was set gets it now, if it's still
+ * trusted. A macro of that name the module didn't make is used as it is.
+ */
 async function ensureMacro(
+    key: string,
     name: string,
     command: string,
 ): Promise<string | null> {
+    const options = { allowFromActorItems: true };
+    const ours = sampleMacro(key, name, command);
+    if (ours) {
+        await upgradeSampleMacro(ours, key, options);
+        return ours.uuid ?? null;
+    }
     const existing = macroByName(name);
     if (existing) return existing.uuid ?? null;
-    return createScriptMacro({ name, img: "icons/svg/wing.svg", command });
+    return createScriptMacro(
+        { name, img: "icons/svg/wing.svg", command },
+        { ...options, sample: key },
+    );
 }
 
+const EFFECT_IMG = "icons/magic/control/buff-flight-wings-runes-blue.webp";
+
 /**
- * A world feat carrying the "Inspired" effect the effect sample applies.
- * Resolves to the effect's uuid.
+ * A world feat carrying the "Inspired" effect the effect sample applies,
+ * found (`sampleWorldItem`) or created. Resolves to the effect's uuid.
+ * Players can see it: an actor's item applying an effect from a source its
+ * player can't see waits for a GM. One the module made before that gets
+ * it now. An item of that name the module didn't make is used as it is.
  */
 async function ensureSampleEffect(): Promise<string | null> {
-    let source = worldItemByName(effectSourceName());
+    const key = "effectSource";
+    const name = effectSourceName();
+    const effectName = localize("downtime-dnd5e.Sample.Docs.Effect");
+    const ours = sampleWorldItem(key, name, {
+        type: "feat",
+        img: EFFECT_IMG,
+        effectName,
+    });
+    if (ours) {
+        await upgradeSampleItem(ours, key, "OBSERVER");
+        return firstEffectUuid(ours);
+    }
+    let source = worldItemByName(name);
     if (!source) {
         source = await createWorldItem({
-            name: effectSourceName(),
+            name,
             type: "feat",
-            img: "icons/magic/control/buff-flight-wings-runes-blue.webp",
+            ownership: ownership("OBSERVER"),
+            flags: { [CONSTANTS.MODULE_ID]: { [SAMPLE_FLAG]: key } },
+            img: EFFECT_IMG,
             system: {
                 description: {
                     value: `<p>${localize("downtime-dnd5e.Sample.Docs.EffectSourceDescription")}</p>`,
@@ -81,8 +140,8 @@ async function ensureSampleEffect(): Promise<string | null> {
             },
             effects: [
                 {
-                    name: localize("downtime-dnd5e.Sample.Docs.Effect"),
-                    img: "icons/magic/control/buff-flight-wings-runes-blue.webp",
+                    name: effectName,
+                    img: EFFECT_IMG,
                     transfer: false,
                     changes: [
                         {
@@ -216,10 +275,12 @@ export async function createSampleDowntimes(actor: StoreResolvable) {
         macroName: await ensureSampleMacro(),
         effectUuid: await ensureSampleEffect(),
         actionMacroUuid: await ensureMacro(
+            "celebrateMacro",
             celebrateMacroName(),
             CELEBRATE_COMMAND,
         ),
         undoMacroUuid: await ensureMacro(
+            "undoCelebrateMacro",
             undoCelebrateMacroName(),
             UNDO_CELEBRATE_COMMAND,
         ),
