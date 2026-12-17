@@ -18,7 +18,7 @@ type ItemEditorContext = {
     categoryId: Id | null;
 };
 
-/** GM editor for one tracked item, new or existing: a tabbed, step-by-step form. */
+/** GM editor for one tracked item, new or existing: the essentials, then a section for each thing to opt into. */
 export class ItemEditorApp extends SvelteApplication<ItemEditorContext> {
     static DEFAULT_OPTIONS = {
         classes: ["downtime-dnd5e-editor"],

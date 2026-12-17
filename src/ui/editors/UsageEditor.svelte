@@ -3,13 +3,13 @@
     import { localize } from "../../foundry/i18n";
     /**
      * Usage rule editor: what counts as a use, whose uses count
-     * together, and what changes from the Nth use on.
+     * together, and what changes from the Nth use on. Switched on and off
+     * by its section in the method card.
      */
     import { randomId } from "../../foundry/utils";
     import {
         dcFromRoll,
         defaultTier,
-        defaultUsageRule,
         sortTiers,
         tierKindsFor,
     } from "../../model/authoring/editing";
@@ -102,16 +102,6 @@
 </script>
 
 <div class="usage-editor">
-    <label class="check">
-        <input
-            type="checkbox"
-            checked={!!usage}
-            onchange={(e) =>
-                onchange(e.currentTarget.checked ? defaultUsageRule() : null)}
-        />
-        {localize("downtime-dnd5e.UsageEditor.LimitOrChangeThis")}
-    </label>
-
     {#if usage}
         <div class="row">
             <label
@@ -347,7 +337,7 @@
         gap: 0.25rem;
     }
     .tier {
-        border-left: 3px solid var(--color-border-light-2, #bbb);
+        border-left: 3px solid var(--dt-divider, #bbb);
         padding: 0.2rem 0.4rem;
         display: flex;
         flex-direction: column;

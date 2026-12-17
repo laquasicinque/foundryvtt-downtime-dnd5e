@@ -4,7 +4,7 @@
  */
 import type { AnyHistoryEvent } from "../domain/HistoryEvent";
 import type { AnyMethod } from "../domain/Method";
-import type { DeltaSpec, ResultTable } from "../types/data";
+import type { DeltaSpec, MethodData, ResultTable } from "../types/data";
 import { abilityLabel, skillLabel, toolLabel } from "../dnd5e/config";
 import { localize } from "../foundry/i18n";
 import { ACTION_LABELS, STATUS_LABELS } from "../model/views/methodCard";
@@ -49,8 +49,8 @@ function describeResults(results: ResultTable): string {
         .join(" / ");
 }
 
-/** One-line "what this does" for a method card. */
-export function methodSummary(method: AnyMethod): string {
+/** One-line "what this does" for a method card (or a method being edited). */
+export function methodSummary(method: AnyMethod | MethodData): string {
     /** "Athletics · DC 12 · +1 / +2 Great" */
     const check = (what: string, dc: number | null, results: ResultTable) =>
         [

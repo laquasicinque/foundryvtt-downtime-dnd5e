@@ -509,29 +509,6 @@ export function methodProblems(method: MethodData, t: Translate): string[] {
 
 export type PresetId = "goal" | "goal-lock" | "open-ended" | "repeating";
 
-export const PRESETS: { id: PresetId; label: I18nKey; hint: I18nKey }[] = [
-    {
-        id: "goal",
-        label: "downtime-dnd5e.Preset.Goal",
-        hint: "downtime-dnd5e.Preset.GoalHint",
-    },
-    {
-        id: "goal-lock",
-        label: "downtime-dnd5e.Preset.GoalLock",
-        hint: "downtime-dnd5e.Preset.GoalLockHint",
-    },
-    {
-        id: "open-ended",
-        label: "downtime-dnd5e.Preset.OpenEnded",
-        hint: "downtime-dnd5e.Preset.OpenEndedHint",
-    },
-    {
-        id: "repeating",
-        label: "downtime-dnd5e.Preset.Repeating",
-        hint: "downtime-dnd5e.Preset.RepeatingHint",
-    },
-];
-
 /** Batch size of a draft's repeating ("every N") milestone, if it has one. */
 export function repeatingMilestoneSize(
     milestones: readonly MilestoneData[],

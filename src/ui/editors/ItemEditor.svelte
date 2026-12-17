@@ -5,7 +5,7 @@
     import { pickImage as openImagePicker } from "../../foundry/applications";
     import { notifyInfo } from "../../foundry/notifications";
     import { getSetting } from "../../foundry/settings";
-    import { untrack } from "svelte";
+    import { tick, untrack } from "svelte";
     import type { TrackedItem } from "../../domain/TrackedItem";
     import {
         createFromPreset,
@@ -17,12 +17,24 @@
         METHOD_KIND_LABELS,
         type EditableField,
     } from "../../model/authoring/editing";
+    import {
+        batchSize,
+        isShapeMilestone,
+        itemShape,
+        locksWhenDone,
+        withBatchSize,
+        withLockWhenDone,
+        withShape,
+        ITEM_SHAPES,
+        type ItemShape,
+    } from "../../model/authoring/shape";
     import { confirm } from "../../foundry/dialogs";
     import {
         applyPreset,
+        DEFAULT_ITEM_IMG,
         DEFAULT_ITEM_NAME,
-        PRESET_CHOICES,
-        type PresetChoice,
+        STARTERS,
+        type StarterId,
     } from "../../model/authoring/starters";
     import {
         actionProblems,
@@ -49,7 +61,9 @@
     import RequirementsEditor from "./RequirementsEditor.svelte";
     import MilestonesEditor from "./MilestonesEditor.svelte";
     import MethodEditor from "./MethodEditor.svelte";
+    import EditorSection from "./EditorSection.svelte";
     import RichTextEditor from "../RichTextEditor.svelte";
+    import { METHOD_ICONS } from "../describe";
     import { parseFinite } from "../../lib/values";
 
     type Props = {
@@ -70,7 +84,8 @@
 
     const creating = untrack(() => item === null);
     const store = untrack(() => item?.store ?? storeProp);
-    // The editor works on a snapshot taken when it opens. New items start as a goal.
+    // The editor works on a snapshot taken when it opens. New items start as
+    // a goal with no methods: the page offers the kinds to pick from.
     const original = untrack(
         (): TrackedItemData =>
             item?.toJSON() ?? {
@@ -84,11 +99,12 @@
                     randomId,
                     localize,
                 ),
+                methods: [],
                 preset: null,
             },
     );
     let draft = $state<TrackedItemData>(structuredClone(original));
-    /** Target the completion milestones were built for (moves with preset changes). */
+    /** Target the completion milestones were built for (moves with the target). */
     let baselineTarget = $state(original.progress.target);
     let saving = $state(false);
     let error = $state<string | null>(null);
@@ -159,6 +175,7 @@
     let descriptionEditor = $state<ReturnType<typeof RichTextEditor> | null>(
         null,
     );
+    let form = $state<HTMLFormElement | null>(null);
 
     /**
      * Once a new target is entered, move what sat on the old one (completion
@@ -174,65 +191,129 @@
             baselineTarget = draft.progress.target;
     }
 
-    // ── Tabs (a guided sequence; any tab can be opened directly) ────────────
+    const snapshot = () => $state.snapshot(draft) as TrackedItemData;
 
-    const TABS = [
-        {
-            id: "presets",
-            label: "downtime-dnd5e.ItemEditor.Presets",
-            icon: "fa-wand-magic-sparkles",
-        },
-        {
-            id: "basics",
-            label: "downtime-dnd5e.ItemEditor.Tab.Basics",
-            icon: "fa-id-card",
-        },
-        {
-            id: "progress",
-            label: "downtime-dnd5e.ItemEditor.Tab.Progress",
-            icon: "fa-chart-simple",
-        },
-        {
-            id: "methods",
-            label: "downtime-dnd5e.ItemEditor.Tab.Methods",
-            icon: "fa-dice-d20",
-        },
-        {
-            id: "milestones",
-            label: "downtime-dnd5e.ItemEditor.Tab.Milestones",
-            icon: "fa-flag-checkered",
-        },
-        {
-            id: "access",
-            label: "downtime-dnd5e.ItemEditor.Tab.Access",
-            icon: "fa-user-lock",
-        },
-    ] as const satisfies readonly {
-        id: string;
-        label: I18nKey;
-        icon: string;
-    }[];
-    type TabId = (typeof TABS)[number]["id"];
-    let tab = $state<TabId>("basics");
-    const tabIndex = $derived(TABS.findIndex((t) => t.id === tab));
-    const go = (step: -1 | 1) =>
-        (tab =
-            TABS[Math.max(0, Math.min(TABS.length - 1, tabIndex + step))]!.id);
+    // ── What it is: a goal, a count, or something repeating ──────────────────
 
-    /** The preset last applied in this session, for the "applied" marker. */
+    const SHAPE_LABELS: Record<ItemShape, { label: I18nKey; hint: I18nKey }> = {
+        goal: {
+            label: "downtime-dnd5e.ItemEditor.Shape.Goal",
+            hint: "downtime-dnd5e.ItemEditor.Shape.GoalHint",
+        },
+        count: {
+            label: "downtime-dnd5e.ItemEditor.Shape.Count",
+            hint: "downtime-dnd5e.ItemEditor.Shape.CountHint",
+        },
+        repeating: {
+            label: "downtime-dnd5e.ItemEditor.Shape.Repeating",
+            hint: "downtime-dnd5e.ItemEditor.Shape.RepeatingHint",
+        },
+    };
+
+    const shape = $derived(itemShape(draft));
+    const batch = $derived(batchSize(draft));
+    const locks = $derived(locksWhenDone(draft));
+    /** Amounts to come back to when switching shape and back. */
+    let goalAmount = untrack(
+        () => original.progress.target ?? getSetting("totalToComplete"),
+    );
+    let batchAmount = untrack(() => batchSize(original) ?? 8);
+
+    function setShape(next: ItemShape) {
+        retarget();
+        if (shape === "goal" && draft.progress.target !== null)
+            goalAmount = draft.progress.target;
+        if (shape === "repeating" && batch !== null) batchAmount = batch;
+        draft = withShape(
+            snapshot(),
+            next,
+            next === "goal" ? goalAmount : batchAmount,
+            randomId,
+            localize,
+        );
+        if (draft.progress.target !== null)
+            baselineTarget = draft.progress.target;
+    }
+
+    function setDoneAt(value: string) {
+        const target = parseFinite(value);
+        // Blank or below 1 waits for a number: a goal keeps a target.
+        if (target !== null && target >= 1) draft.progress.target = target;
+    }
+
+    function setBatch(value: string) {
+        const size = parseFinite(value);
+        if (size !== null && size >= 1) draft = withBatchSize(snapshot(), size);
+    }
+
+    function setLock(lock: boolean) {
+        retarget();
+        draft = withLockWhenDone(snapshot(), lock, randomId);
+    }
+
+    /** The example last applied, for the notice. */
     let applied = $state<string | null>(null);
-    const choiceKey = (c: PresetChoice) => `${c.kind}:${c.id}`;
 
-    function usePreset(choice: PresetChoice) {
+    function useStarter(id: string) {
+        const starter = STARTERS.find((s) => s.id === id);
+        if (!starter) return;
         draft = applyPreset(
-            $state.snapshot(draft) as TrackedItemData,
-            choice,
+            snapshot(),
+            { kind: "starter", id: id as StarterId },
             randomId,
             localize,
         );
         baselineTarget = draft.progress.target;
-        applied = choiceKey(choice);
-        tab = "basics";
+        applied = localize(starter.label);
+        methodOpen = draft.methods[0] ? { [draft.methods[0].id]: true } : {};
+    }
+
+    // ── Sections ────────────────────────────────────────────────────────────
+
+    type SectionId = "essentials" | "methods" | "milestones" | "access";
+
+    const sectionOpen = $state({
+        methods: true,
+        milestones: false,
+        access: false,
+    });
+    /** Method cards open, by id: one just added, to set up straight away. */
+    let methodOpen = $state<Record<string, boolean>>({});
+    /** Goes up each time saving is stopped, so method cards open on their problems. */
+    let reveal = $state(0);
+
+    /** Milestones beyond the ones "done at" / "a batch every" stand for. */
+    const ownMilestones = $derived(
+        draft.milestones.filter((m) => !isShapeMilestone(draft, m)),
+    );
+    const milestonesSummary = $derived(
+        [
+            ownMilestones.length
+                ? localize("downtime-dnd5e.Count.Milestones", {
+                      count: ownMilestones.length,
+                  })
+                : null,
+            draft.approval === "GM"
+                ? localize("downtime-dnd5e.ItemEditor.GMApproves")
+                : draft.approval === "AUTO"
+                  ? localize("downtime-dnd5e.ItemEditor.NoApproval")
+                  : null,
+        ]
+            .filter((part) => part !== null)
+            .join(" · "),
+    );
+    /** Progress kept within a floor or ceiling other than the usual 0 and target. */
+    const limitsInUse = $derived(
+        draft.progress.min !== 0 ||
+            draft.progress.max !== draft.progress.target,
+    );
+    /** The minimum and maximum fields show once asked for, or when set. */
+    let limitsShown = $state(untrack(() => limitsInUse));
+
+    function clearLimits() {
+        draft.progress.min = 0;
+        draft.progress.max = draft.progress.target;
+        limitsShown = false;
     }
 
     // Opened from the store's sheet (or the world list), so the store is in memory.
@@ -253,10 +334,15 @@
     const at = (where: string, problem: string) =>
         localize("downtime-dnd5e.ItemEditor.ProblemAt", { where, problem });
 
-    /** Incomplete or always-failing configuration, by tab. */
-    function blockingProblems(
-        data: TrackedItemData,
-    ): { tab: TabId; message: string }[] {
+    type Problem = {
+        section: SectionId;
+        message: string;
+        /** A method's problem: which method, and whether it's in its requirements. */
+        method?: { id: string; requirements: boolean };
+    };
+
+    /** Incomplete or always-failing configuration, by section. */
+    function blockingProblems(data: TrackedItemData): Problem[] {
         const refs = {
             self: data,
             sameStore: [data, ...otherItems],
@@ -264,14 +350,19 @@
             actingActorStore: null,
         };
         const check = (
-            tab: TabId,
+            section: SectionId,
             where: string,
             requirements: Requirement[],
+            method?: Problem["method"],
         ) =>
             requirements.flatMap((requirement) =>
                 requirementProblems(requirement, localize, refs)
                     .filter((p) => p.blocking)
-                    .map((p) => ({ tab, message: at(where, p.message) })),
+                    .map((p) => ({
+                        section,
+                        message: at(where, p.message),
+                        method,
+                    })),
             );
         const milestoneContext = {
             store,
@@ -293,16 +384,47 @@
             ]
                 .filter((p) => p.blocking)
                 .map((p) => ({
-                    tab: "milestones" as const,
+                    section: "milestones" as const,
                     message: at(where, p.message),
                 }));
         });
+        const methodName = (m: MethodData) =>
+            m.name || localize("downtime-dnd5e.ItemEditor.AMethod");
         const { min, max } = data.progress;
         return [
+            ...(data.name.trim()
+                ? []
+                : [
+                      {
+                          section: "essentials" as const,
+                          message: localize(
+                              "downtime-dnd5e.ItemEditor.NeedsName",
+                          ),
+                      },
+                  ]),
+            ...data.methods.flatMap((m) =>
+                methodProblems(m, localize).map((problem) => ({
+                    section: "methods" as const,
+                    message: at(methodName(m), problem),
+                    method: { id: m.id, requirements: false },
+                })),
+            ),
+            ...data.methods.flatMap((m) =>
+                check("methods", methodName(m), m.requirements, {
+                    id: m.id,
+                    requirements: true,
+                }),
+            ),
+            ...milestoneIssues,
+            ...check(
+                "access",
+                localize("downtime-dnd5e.ItemEditor.ItemRequirements"),
+                data.requirements,
+            ),
             ...(min !== null && max !== null && min > max
                 ? [
                       {
-                          tab: "progress" as const,
+                          section: "essentials" as const,
                           message: localize(
                               "downtime-dnd5e.ItemEditor.MinAboveMax",
                               { min, max },
@@ -310,38 +432,6 @@
                       },
                   ]
                 : []),
-            ...data.methods.flatMap((m) =>
-                methodProblems(m, localize).map((problem) => ({
-                    tab: "methods" as const,
-                    message: at(
-                        m.name || localize("downtime-dnd5e.ItemEditor.AMethod"),
-                        problem,
-                    ),
-                })),
-            ),
-            ...(data.name.trim()
-                ? []
-                : [
-                      {
-                          tab: "basics" as const,
-                          message: localize(
-                              "downtime-dnd5e.ItemEditor.NeedsName",
-                          ),
-                      },
-                  ]),
-            ...milestoneIssues,
-            ...check(
-                "access",
-                localize("downtime-dnd5e.ItemEditor.ItemRequirements"),
-                data.requirements,
-            ),
-            ...data.methods.flatMap((m) =>
-                check(
-                    "methods",
-                    m.name || localize("downtime-dnd5e.ItemEditor.AMethod"),
-                    m.requirements,
-                ),
-            ),
         ];
     }
 
@@ -354,13 +444,29 @@
             ),
         ),
     );
-    const problemCount = (id: TabId) =>
-        problems.filter((p) => p.tab === id).length;
+    const problemCount = (id: SectionId) =>
+        problems.filter((p) => p.section === id).length;
+    const methodRequirementProblems = (id: string) =>
+        problems.filter((p) => p.method?.id === id && p.method.requirements)
+            .length;
 
-    let newMethodKind = $state<MethodKind>("SKILL");
+    // ── Methods ─────────────────────────────────────────────────────────────
 
-    function addMethod() {
-        draft.methods.push(defaultMethod(newMethodKind, randomId, localize));
+    /** The kinds offered to add, in the order they're most often wanted. */
+    const ADDABLE_KINDS: { kind: MethodKind; hint: I18nKey }[] = [
+        { kind: "SKILL", hint: "downtime-dnd5e.MethodKind.SKILLHint" },
+        { kind: "ABILITY", hint: "downtime-dnd5e.MethodKind.ABILITYHint" },
+        { kind: "TOOL", hint: "downtime-dnd5e.MethodKind.TOOLHint" },
+        { kind: "FIXED", hint: "downtime-dnd5e.MethodKind.FIXEDHint" },
+        { kind: "MANUAL", hint: "downtime-dnd5e.MethodKind.MANUALHint" },
+        { kind: "MACRO", hint: "downtime-dnd5e.MethodKind.MACROHint" },
+    ];
+
+    function addMethod(kind: MethodKind) {
+        const method = defaultMethod(kind, randomId, localize);
+        draft.methods.push(method);
+        methodOpen = { ...methodOpen, [method.id]: true };
+        sectionOpen.methods = true;
     }
 
     function updateMethod(index: number, method: MethodData) {
@@ -412,6 +518,8 @@
         openImagePicker(draft.img, (path) => (draft.img = path));
     }
 
+    // ── Saving ──────────────────────────────────────────────────────────────
+
     /** Item fields as the form names them, for "changed elsewhere". */
     const FIELD_LABELS: Partial<Record<EditableField, I18nKey | CoreI18nKey>> =
         {
@@ -420,12 +528,12 @@
             description: "DOCUMENT.FIELDS.description.label",
             categoryId: "downtime-dnd5e.ItemEditor.Category",
             hidden: "downtime-dnd5e.ItemEditor.HiddenFromPlayers",
-            preset: "downtime-dnd5e.ItemEditor.Presets",
-            progress: "downtime-dnd5e.ItemEditor.Tab.Progress",
+            preset: "downtime-dnd5e.ItemEditor.WhatIsIt",
+            progress: "downtime-dnd5e.ItemEditor.Progress",
             requirements: "downtime-dnd5e.ItemEditor.ItemRequirements",
             approval: "downtime-dnd5e.ItemEditor.RewardsNeedGMApproval",
-            methods: "downtime-dnd5e.ItemEditor.Tab.Methods",
-            milestones: "downtime-dnd5e.ItemEditor.Tab.Milestones",
+            methods: "downtime-dnd5e.ItemEditor.Section.Methods",
+            milestones: "downtime-dnd5e.ItemEditor.Section.Milestones",
         };
 
     /** Whether to save over `fields`, which changed elsewhere since the editor opened. */
@@ -447,6 +555,28 @@
         );
     }
 
+    /** Open every section with a problem, and scroll to the first. */
+    async function revealProblems() {
+        for (const { section } of problems)
+            if (section !== "essentials") sectionOpen[section] = true;
+        reveal += 1;
+        await tick();
+        const first = problems[0];
+        if (problems.some((p) => p.section === "essentials") && limitsInUse)
+            limitsShown = true;
+        const where = first?.method
+            ? `[data-method-id="${first.method.id}"]`
+            : first?.section === "essentials"
+              ? draft.name.trim()
+                  ? ".limits"
+                  : ".needs-name"
+              : `[data-section="${first?.section}"]`;
+        form?.querySelector(where)?.scrollIntoView({
+            block: "nearest",
+            behavior: "smooth",
+        });
+    }
+
     async function save(event: SubmitEvent) {
         event.preventDefault();
         // The HTML source view passes its edits on only once it loses focus.
@@ -454,7 +584,7 @@
         error = null;
         if (problems.length) {
             error = problems.map((p) => p.message).join(" — ");
-            tab = problems[0]!.tab;
+            await revealProblems();
             return;
         }
         saving = true;
@@ -516,7 +646,402 @@
     }
 </script>
 
-{#snippet saveNotices()}
+<form class="item-editor" bind:this={form} onsubmit={save}>
+    <div class="page">
+        <div class="essentials">
+            <div class="identity">
+                <button
+                    type="button"
+                    class="avatar"
+                    onclick={pickImage}
+                    title={localize("downtime-dnd5e.ItemEditor.ChangeImage")}
+                    aria-label={localize(
+                        "downtime-dnd5e.ItemEditor.ChangeImage",
+                    )}
+                    ><img src={draft.img || DEFAULT_ITEM_IMG} alt="" /><span
+                        class="avatar-edit"><i class="fas fa-pen"></i></span
+                    ></button
+                >
+                <div class="identity-fields">
+                    <input
+                        class="name"
+                        class:needs-name={!draft.name.trim()}
+                        type="text"
+                        bind:value={draft.name}
+                        placeholder={localize("DOCUMENT.FIELDS.name.label")}
+                        aria-label={localize("DOCUMENT.FIELDS.name.label")}
+                    />
+                    <div class="identity-row">
+                        <label class="category"
+                            ><span class="field-label"
+                                >{localize(
+                                    "downtime-dnd5e.ItemEditor.Category",
+                                )}</span
+                            >
+                            <select
+                                value={draft.categoryId ?? ""}
+                                onchange={(e) =>
+                                    (draft.categoryId =
+                                        e.currentTarget.value || null)}
+                            >
+                                <option value=""
+                                    >{localize(
+                                        "downtime-dnd5e.ItemEditor.Uncategorised",
+                                    )}</option
+                                >
+                                {#each categories as category (category.id)}
+                                    <option value={category.id}
+                                        >{category.name}</option
+                                    >
+                                {/each}
+                            </select>
+                        </label>
+                        <label class="toggle-pill" class:on={draft.hidden}
+                            ><input
+                                type="checkbox"
+                                bind:checked={draft.hidden}
+                            /><i
+                                class="fas {draft.hidden
+                                    ? 'fa-eye-slash'
+                                    : 'fa-eye'}"
+                            ></i>
+                            {localize(
+                                "downtime-dnd5e.ItemEditor.HiddenFromPlayers",
+                            )}</label
+                        >
+                    </div>
+                </div>
+            </div>
+
+            <div class="description">
+                <RichTextEditor
+                    bind:this={descriptionEditor}
+                    label=""
+                    name="description"
+                    bind:value={draft.description}
+                />
+            </div>
+
+            <div class="what">
+                <span class="field-label" id="item-editor-shape-label"
+                    >{localize("downtime-dnd5e.ItemEditor.WhatIsIt")}</span
+                >
+                <div
+                    class="segmented"
+                    role="radiogroup"
+                    aria-labelledby="item-editor-shape-label"
+                >
+                    {#each ITEM_SHAPES as option (option)}
+                        <button
+                            type="button"
+                            role="radio"
+                            aria-checked={shape === option}
+                            class:active={shape === option}
+                            title={localize(SHAPE_LABELS[option].hint)}
+                            onclick={() => setShape(option)}
+                            >{localize(SHAPE_LABELS[option].label)}</button
+                        >
+                    {/each}
+                </div>
+                <div class="shape-fields">
+                    {#if shape === "goal"}
+                        <label class="inline-field"
+                            >{localize("downtime-dnd5e.ItemEditor.DoneAt")}
+                            <input
+                                type="number"
+                                min="1"
+                                value={draft.progress.target}
+                                oninput={(e) =>
+                                    setDoneAt(e.currentTarget.value)}
+                                onchange={(e) => {
+                                    retarget();
+                                    e.currentTarget.value = String(
+                                        draft.progress.target ?? "",
+                                    );
+                                }}
+                            /></label
+                        >
+                        <label class="check"
+                            ><input
+                                type="checkbox"
+                                checked={locks}
+                                onchange={(e) =>
+                                    setLock(e.currentTarget.checked)}
+                            />
+                            {localize(
+                                "downtime-dnd5e.ItemEditor.LockWhenDone",
+                            )}</label
+                        >
+                    {:else if shape === "repeating"}
+                        <label class="inline-field"
+                            >{localize("downtime-dnd5e.ItemEditor.BatchEvery")}
+                            <input
+                                type="number"
+                                min="1"
+                                value={batch}
+                                oninput={(e) => setBatch(e.currentTarget.value)}
+                                onchange={(e) =>
+                                    (e.currentTarget.value = String(
+                                        batch ?? "",
+                                    ))}
+                            /></label
+                        >
+                    {/if}
+                    {#if !limitsShown}
+                        <button
+                            type="button"
+                            class="link"
+                            onclick={() => (limitsShown = true)}
+                            ><i class="fas fa-plus"></i>
+                            {localize(
+                                "downtime-dnd5e.ItemEditor.AddLimits",
+                            )}</button
+                        >
+                    {/if}
+                    <span class="shape-hint"
+                        >{localize(SHAPE_LABELS[shape].hint)}</span
+                    >
+                </div>
+                {#if limitsShown}
+                    <span class="field-label"
+                        >{localize("downtime-dnd5e.ItemEditor.Limits")}</span
+                    >
+                    <div class="shape-fields limits">
+                        <label class="inline-field"
+                            >{localize("downtime-dnd5e.ItemEditor.Minimum")}
+                            <input
+                                type="number"
+                                value={draft.progress.min ?? ""}
+                                placeholder="−∞"
+                                oninput={(e) =>
+                                    (draft.progress.min = parseFinite(
+                                        e.currentTarget.value,
+                                    ))}
+                            /></label
+                        >
+                        <label class="inline-field"
+                            >{localize("downtime-dnd5e.ItemEditor.Maximum")}
+                            <input
+                                type="number"
+                                value={draft.progress.max ?? ""}
+                                placeholder="∞"
+                                oninput={(e) =>
+                                    (draft.progress.max = parseFinite(
+                                        e.currentTarget.value,
+                                    ))}
+                            /></label
+                        >
+                        <button type="button" class="link" onclick={clearLimits}
+                            ><i class="fas fa-xmark"></i>
+                            {localize(
+                                "downtime-dnd5e.ItemEditor.RemoveLimits",
+                            )}</button
+                        >
+                        <span class="shape-hint"
+                            >{localize(
+                                "downtime-dnd5e.ItemEditor.LimitsHint",
+                            )}</span
+                        >
+                    </div>
+                {/if}
+            </div>
+
+            {#if creating}
+                <div class="example">
+                    <select
+                        value=""
+                        aria-label={localize(
+                            "downtime-dnd5e.ItemEditor.StartFromExample",
+                        )}
+                        onchange={(e) => {
+                            useStarter(e.currentTarget.value);
+                            e.currentTarget.value = "";
+                        }}
+                    >
+                        <option value=""
+                            >{localize(
+                                "downtime-dnd5e.ItemEditor.StartFromExample",
+                            )}</option
+                        >
+                        {#each STARTERS as starter (starter.id)}
+                            <option
+                                value={starter.id}
+                                title={localize(starter.hint)}
+                                >{localize(starter.label)}</option
+                            >
+                        {/each}
+                    </select>
+                    {#if applied}
+                        <span class="applied"
+                            ><i class="fas fa-wand-magic-sparkles"></i>
+                            {localize(
+                                "downtime-dnd5e.ItemEditor.ExampleApplied",
+                                { example: applied },
+                            )}</span
+                        >
+                    {/if}
+                </div>
+            {/if}
+        </div>
+
+        <EditorSection
+            id="methods"
+            bind:open={sectionOpen.methods}
+            icon="fa-dice-d20"
+            title={localize("downtime-dnd5e.ItemEditor.Section.Methods")}
+            inUse={draft.methods.length > 0}
+            summary={localize("downtime-dnd5e.Count.Methods", {
+                count: draft.methods.length,
+            })}
+            problems={problemCount("methods")}
+        >
+            {#each draft.methods as method, index (method.id)}
+                <MethodEditor
+                    {method}
+                    bind:open={
+                        () => methodOpen[method.id] ?? false,
+                        (open) => (methodOpen[method.id] = open)
+                    }
+                    onchange={(m) => updateMethod(index, m)}
+                    onremove={() => removeMethod(index)}
+                    onmove={(d) => moveMethod(index, d)}
+                    first={index === 0}
+                    last={index === draft.methods.length - 1}
+                    items={otherItems}
+                    {worldItems}
+                    self={draft}
+                    uses={uses[method.id] ?? 0}
+                    requirementProblems={methodRequirementProblems(method.id)}
+                    {reveal}
+                />
+            {/each}
+            {#if !draft.methods.length}
+                <p class="hint">
+                    {localize("downtime-dnd5e.ItemEditor.NoMethodsYetAdd")}
+                </p>
+            {/if}
+            <div class="add-methods" class:compact={draft.methods.length > 0}>
+                {#if draft.methods.length}
+                    <span class="field-label"
+                        >{localize("downtime-dnd5e.ItemEditor.AddMethod")}</span
+                    >
+                {/if}
+                {#each ADDABLE_KINDS as { kind, hint } (kind)}
+                    <button
+                        type="button"
+                        class="kind-tile"
+                        title={localize(hint)}
+                        onclick={() => addMethod(kind)}
+                        ><i class="fas {METHOD_ICONS[kind]}"></i>
+                        <span class="kind-label"
+                            >{localize(METHOD_KIND_LABELS[kind])}</span
+                        >
+                        {#if !draft.methods.length}
+                            <span class="kind-hint">{localize(hint)}</span>
+                        {/if}
+                    </button>
+                {/each}
+            </div>
+        </EditorSection>
+
+        <EditorSection
+            id="milestones"
+            bind:open={sectionOpen.milestones}
+            icon="fa-flag-checkered"
+            title={localize("downtime-dnd5e.ItemEditor.Section.Milestones")}
+            inUse={milestonesSummary !== ""}
+            summary={milestonesSummary}
+            problems={problemCount("milestones")}
+        >
+            <p class="hint">
+                {localize("downtime-dnd5e.ItemEditor.WhatHappensAlongThe")}
+            </p>
+            <label class="field"
+                ><span class="field-label"
+                    >{localize(
+                        "downtime-dnd5e.ItemEditor.RewardsNeedGMApproval",
+                    )}</span
+                >
+                <select bind:value={draft.approval}>
+                    <option value="WORLD_DEFAULT"
+                        >{localize(
+                            "downtime-dnd5e.ItemEditor.WorldDefault",
+                        )}</option
+                    >
+                    <option value="AUTO">{localize("COMMON.No")}</option>
+                    <option value="GM"
+                        >{localize(
+                            "downtime-dnd5e.ItemEditor.YesWhenAPlayer",
+                        )}</option
+                    >
+                </select>
+            </label>
+            <MilestonesEditor
+                milestones={draft.milestones}
+                onchange={(milestones) => (draft.milestones = milestones)}
+                {store}
+                methods={draft.methods}
+                items={otherItems}
+                target={draft.progress.target}
+                progress={draft.progress}
+                {fired}
+            />
+        </EditorSection>
+
+        <EditorSection
+            id="access"
+            bind:open={sectionOpen.access}
+            icon="fa-user-lock"
+            title={localize("downtime-dnd5e.ItemEditor.Section.Access")}
+            inUse={draft.requirements.length > 0}
+            summary={localize("downtime-dnd5e.Count.Requirements", {
+                count: draft.requirements.length,
+            })}
+            problems={problemCount("access")}
+        >
+            <p class="hint">
+                {localize("downtime-dnd5e.ItemEditor.WhoCanSeeAnd")}
+            </p>
+            <RequirementsEditor
+                requirements={draft.requirements}
+                onchange={(requirements) => (draft.requirements = requirements)}
+                items={otherItems}
+                {worldItems}
+                self={draft}
+                subject="item"
+            />
+        </EditorSection>
+
+        {#if original.quarantine.length}
+            <fieldset class="quarantine">
+                <legend
+                    ><i class="fas fa-triangle-exclamation"></i>
+                    {localize(
+                        "downtime-dnd5e.ItemEditor.DataThatCouldnT",
+                    )}</legend
+                >
+                <p class="hint">
+                    {localize("downtime-dnd5e.ItemEditor.ThesePartsWereSet")}
+                </p>
+                {#each original.quarantine as record, index (index)}
+                    <div class="record">
+                        <code>{record.path}</code>: {localizeText(
+                            record.reason,
+                        )}
+                        <button
+                            type="button"
+                            class="inline"
+                            onclick={() => copyRaw(record.raw)}
+                            title={localize(
+                                "downtime-dnd5e.ItemEditor.CopyTheRawData",
+                            )}><i class="fas fa-copy"></i></button
+                        >
+                    </div>
+                {/each}
+            </fieldset>
+        {/if}
+    </div>
+
     {#if onSave?.completes}
         <p class="notice warning">
             <i class="fas fa-triangle-exclamation"></i>
@@ -534,333 +1059,10 @@
             })}
         </p>
     {/if}
-{/snippet}
-
-<form class="item-editor" onsubmit={save}>
-    <nav
-        class="steps"
-        aria-label={localize("downtime-dnd5e.ItemEditor.Sections")}
-    >
-        {#each TABS as t, index (t.id)}
-            <button
-                type="button"
-                class="step"
-                class:active={tab === t.id}
-                class:optional={t.id === "presets"}
-                aria-current={tab === t.id ? "step" : undefined}
-                onclick={() => (tab = t.id)}
-            >
-                <span class="number"
-                    >{#if t.id === "presets"}<i class="fas {t.icon}"
-                        ></i>{:else}{index}{/if}</span
-                >
-                {localize(t.label)}
-                {#if problemCount(t.id)}<span
-                        class="problem-badge"
-                        title={localize(
-                            "downtime-dnd5e.ItemEditor.NeedsAttentionBeforeSaving",
-                        )}>{problemCount(t.id)}</span
-                    >{/if}
-            </button>
-        {/each}
-    </nav>
-
-    <div class="pages">
-        <section hidden={tab !== "presets"}>
-            <p class="intro">
-                {localize(
-                    creating
-                        ? "downtime-dnd5e.ItemEditor.PresetsIntroCreate"
-                        : "downtime-dnd5e.ItemEditor.PresetsIntroEdit",
-                )}
-            </p>
-            <h4>{localize("downtime-dnd5e.ItemEditor.Shapes")}</h4>
-            <div class="presets">
-                {#each PRESET_CHOICES.filter((p) => p.choice.kind === "blank") as p (choiceKey(p.choice))}
-                    <button
-                        type="button"
-                        class="preset"
-                        class:applied={applied === choiceKey(p.choice)}
-                        onclick={() => usePreset(p.choice)}
-                    >
-                        <strong>{localize(p.label)}</strong>
-                        <span>{localize(p.hint)}</span>
-                    </button>
-                {/each}
-            </div>
-            <h4>{localize("downtime-dnd5e.ItemEditor.Starters")}</h4>
-            <div class="presets">
-                {#each PRESET_CHOICES.filter((p) => p.choice.kind === "starter") as p (choiceKey(p.choice))}
-                    <button
-                        type="button"
-                        class="preset"
-                        class:applied={applied === choiceKey(p.choice)}
-                        onclick={() => usePreset(p.choice)}
-                    >
-                        <strong>{localize(p.label)}</strong>
-                        <span>{localize(p.hint)}</span>
-                    </button>
-                {/each}
-            </div>
-        </section>
-
-        <section hidden={tab !== "basics"}>
-            <p class="intro">
-                {localize("downtime-dnd5e.ItemEditor.BasicsIntro")}
-                {#if creating}{localize("downtime-dnd5e.ItemEditor.HeadStart")}
-                    <button
-                        type="button"
-                        class="link"
-                        onclick={() => (tab = "presets")}
-                        >{localize("downtime-dnd5e.ItemEditor.Presets")}</button
-                    >{/if}
-            </p>
-            {#if applied}
-                <p class="notice">
-                    <i class="fas fa-wand-magic-sparkles"></i>
-                    {localize(
-                        creating
-                            ? "downtime-dnd5e.ItemEditor.AppliedCreate"
-                            : "downtime-dnd5e.ItemEditor.AppliedSave",
-                    )}
-                    {#if original.history.length}{localize(
-                            "downtime-dnd5e.ItemEditor.AppliedSaveHistory",
-                        )}{/if}
-                </p>
-            {/if}
-            <div class="row">
-                <label
-                    >{localize("DOCUMENT.FIELDS.name.label")}
-                    <input type="text" bind:value={draft.name} /></label
-                >
-            </div>
-            <div class="row">
-                <label
-                    >{localize("downtime-dnd5e.ItemEditor.Image")}
-                    <input type="text" bind:value={draft.img} /></label
-                >
-                <button
-                    type="button"
-                    class="inline"
-                    onclick={pickImage}
-                    title={localize("downtime-dnd5e.ItemEditor.Browse")}
-                    ><i class="fas fa-file-image"></i></button
-                >
-            </div>
-            <div class="row">
-                <label
-                    >{localize("downtime-dnd5e.ItemEditor.Category")}
-                    <select
-                        value={draft.categoryId ?? ""}
-                        onchange={(e) =>
-                            (draft.categoryId = e.currentTarget.value || null)}
-                    >
-                        <option value=""
-                            >{localize(
-                                "downtime-dnd5e.ItemEditor.Uncategorised",
-                            )}</option
-                        >
-                        {#each categories as category (category.id)}
-                            <option value={category.id}>{category.name}</option>
-                        {/each}
-                    </select>
-                </label>
-            </div>
-            <RichTextEditor
-                bind:this={descriptionEditor}
-                label={localize("DOCUMENT.FIELDS.description.label")}
-                name="description"
-                bind:value={draft.description}
-            />
-            <div class="row">
-                <label class="check"
-                    ><input type="checkbox" bind:checked={draft.hidden} />
-                    {localize(
-                        "downtime-dnd5e.ItemEditor.HiddenFromPlayers",
-                    )}</label
-                >
-            </div>
-        </section>
-
-        <section hidden={tab !== "progress"}>
-            <p class="intro">
-                {localize("downtime-dnd5e.ItemEditor.HowFarItHas")}
-            </p>
-            <div class="row three">
-                <label
-                    >{localize("downtime-dnd5e.ItemEditor.Target")}
-                    <input
-                        type="number"
-                        value={draft.progress.target ?? ""}
-                        oninput={(e) =>
-                            (draft.progress.target = parseFinite(
-                                e.currentTarget.value,
-                            ))}
-                        onchange={retarget}
-                    />
-                </label>
-                <label
-                    >{localize("downtime-dnd5e.ItemEditor.Minimum")}
-                    <input
-                        type="number"
-                        value={draft.progress.min ?? ""}
-                        oninput={(e) =>
-                            (draft.progress.min = parseFinite(
-                                e.currentTarget.value,
-                            ))}
-                    />
-                </label>
-                <label
-                    >{localize("downtime-dnd5e.ItemEditor.Maximum")}
-                    <input
-                        type="number"
-                        value={draft.progress.max ?? ""}
-                        oninput={(e) =>
-                            (draft.progress.max = parseFinite(
-                                e.currentTarget.value,
-                            ))}
-                    />
-                </label>
-            </div>
-            <p class="hint">
-                {localize(
-                    "downtime-dnd5e.ItemEditor.MarkCompleteMilestonesThat",
-                )}
-            </p>
-            {@render saveNotices()}
-        </section>
-
-        <section hidden={tab !== "methods"}>
-            <p class="intro">
-                {localize("downtime-dnd5e.ItemEditor.TheWaysToMake")}
-            </p>
-            {#each draft.methods as method, index (method.id)}
-                <MethodEditor
-                    {method}
-                    onchange={(m) => updateMethod(index, m)}
-                    onremove={() => removeMethod(index)}
-                    onmove={(d) => moveMethod(index, d)}
-                    first={index === 0}
-                    last={index === draft.methods.length - 1}
-                    items={otherItems}
-                    {worldItems}
-                    self={draft}
-                    uses={uses[method.id] ?? 0}
-                />
-            {:else}
-                <p class="hint">
-                    {localize("downtime-dnd5e.ItemEditor.NoMethodsYetAdd")}
-                </p>
-            {/each}
-            <div class="row">
-                <select bind:value={newMethodKind}>
-                    {#each Object.entries(METHOD_KIND_LABELS) as [kind, label] (kind)}
-                        <option value={kind}>{localize(label)}</option>
-                    {/each}
-                </select>
-                <button type="button" class="inline" onclick={addMethod}
-                    ><i class="fas fa-plus"></i>
-                    {localize("downtime-dnd5e.ItemEditor.AddMethod")}</button
-                >
-            </div>
-        </section>
-
-        <section hidden={tab !== "milestones"}>
-            <p class="intro">
-                {localize("downtime-dnd5e.ItemEditor.WhatHappensAlongThe")}
-            </p>
-            <div class="row">
-                <label
-                    >{localize(
-                        "downtime-dnd5e.ItemEditor.RewardsNeedGMApproval",
-                    )}
-                    <select bind:value={draft.approval}>
-                        <option value="WORLD_DEFAULT"
-                            >{localize(
-                                "downtime-dnd5e.ItemEditor.WorldDefault",
-                            )}</option
-                        >
-                        <option value="AUTO">{localize("COMMON.No")}</option>
-                        <option value="GM"
-                            >{localize(
-                                "downtime-dnd5e.ItemEditor.YesWhenAPlayer",
-                            )}</option
-                        >
-                    </select>
-                </label>
-            </div>
-            <MilestonesEditor
-                milestones={draft.milestones}
-                onchange={(milestones) => (draft.milestones = milestones)}
-                {store}
-                methods={draft.methods}
-                items={otherItems}
-                target={draft.progress.target}
-                progress={draft.progress}
-                {fired}
-            />
-            {@render saveNotices()}
-        </section>
-
-        <section hidden={tab !== "access"}>
-            <p class="intro">
-                {localize("downtime-dnd5e.ItemEditor.WhoCanSeeAnd")}
-            </p>
-            <RequirementsEditor
-                requirements={draft.requirements}
-                onchange={(requirements) => (draft.requirements = requirements)}
-                items={otherItems}
-                {worldItems}
-                self={draft}
-                subject="item"
-            />
-        </section>
-    </div>
-
-    {#if original.quarantine.length}
-        <fieldset class="quarantine">
-            <legend
-                ><i class="fas fa-triangle-exclamation"></i>
-                {localize("downtime-dnd5e.ItemEditor.DataThatCouldnT")}</legend
-            >
-            <p class="hint">
-                {localize("downtime-dnd5e.ItemEditor.ThesePartsWereSet")}
-            </p>
-            {#each original.quarantine as record, index (index)}
-                <div class="record">
-                    <code>{record.path}</code>: {localizeText(record.reason)}
-                    <button
-                        type="button"
-                        class="inline"
-                        onclick={() => copyRaw(record.raw)}
-                        title={localize(
-                            "downtime-dnd5e.ItemEditor.CopyTheRawData",
-                        )}><i class="fas fa-copy"></i></button
-                    >
-                </div>
-            {/each}
-        </fieldset>
-    {/if}
-
     {#if error}
         <p class="error">{error}</p>
     {/if}
     <footer>
-        <button
-            type="button"
-            class="nav"
-            disabled={tabIndex === 0}
-            onclick={() => go(-1)}
-            ><i class="fas fa-chevron-left"></i>
-            {localize("downtime-dnd5e.ItemEditor.Back")}</button
-        >
-        {#if tabIndex < TABS.length - 1}
-            <button type="button" class="nav" onclick={() => go(1)}
-                >{localize("downtime-dnd5e.ItemEditor.Next")}
-                <i class="fas fa-chevron-right"></i></button
-            >
-        {/if}
-        <span class="spacer"></span>
         <button type="submit" class="save" disabled={saving}
             ><i class="fas {creating ? 'fa-plus' : 'fa-save'}"></i>
             {localize(
@@ -873,151 +1075,409 @@
 </form>
 
 <style>
+    /* Tidy 5e's Quadrone look, with its own tokens: the editor isn't inside a Tidy sheet. */
     .item-editor {
+        --dt-header-from: #741b2b;
+        --dt-header-to: #9a2a30;
+        --dt-page: #fdfbf9;
+        --dt-card: #f8f4f1;
+        --dt-card-dark: #f1ebe8;
+        --dt-divider: #e0d8d4;
+        --dt-accent: #73633f;
+        --dt-on-accent: #fff;
+        --dt-muted: #4b4a44;
+        --dt-text: #1c1c1c;
+        --dt-error: #c62828;
+        --dt-chip-used-bg: #f3e7c6;
+        --dt-chip-used-fg: #4a3d1f;
+        --dt-radius: 0;
+
         display: flex;
         flex-direction: column;
-        gap: 0.5rem;
+        gap: 0.4rem;
         height: 100%;
+        font-family:
+            "Roboto Condensed",
+            var(--font-body, var(--font-primary, sans-serif));
+        color: var(--dt-text);
     }
-    .steps {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.25rem;
-        border-bottom: 1px solid var(--color-border-light-2, #bbb);
-        padding-bottom: 0.35rem;
+    :global(.theme-dark) .item-editor {
+        --dt-page: #1f2027;
+        --dt-card: #252830;
+        --dt-card-dark: #1a1b20;
+        --dt-divider: #e0d8d440;
+        --dt-accent: #c0ad81;
+        --dt-on-accent: #1a1b20;
+        --dt-muted: #cfd2da;
+        --dt-text: #eceae6;
+        --dt-error: #ef5350;
+        --dt-chip-used-bg: #c0ad81;
+        --dt-chip-used-fg: #1a1b20;
     }
-    .step {
-        width: auto;
-        display: flex;
-        align-items: center;
-        gap: 0.3rem;
-        font-size: 0.8rem;
-        line-height: 1.6;
-        padding: 0 0.5rem;
-        opacity: 0.75;
+    /* Square controls throughout, as in Tidy (Foundry's are rounded). */
+    .item-editor :global(:is(input, select, textarea, button)) {
+        border-radius: 0;
     }
-    .step.active {
-        opacity: 1;
-        font-weight: bold;
-        border-color: var(--color-border-highlight, #ff6400);
-    }
-    .step .number {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 1.2rem;
-        height: 1.2rem;
-        border-radius: 50%;
-        font-size: 0.7rem;
-        background: rgba(0, 0, 0, 0.2);
-    }
-    .step.active .number {
-        background: var(--color-border-highlight, #ff6400);
-        color: white;
-    }
-    .problem-badge {
-        background: var(--color-level-error, #c00);
-        color: white;
-        border-radius: 0.6rem;
-        padding: 0 0.35rem;
-        font-size: 0.7rem;
-        line-height: 1.2rem;
-    }
-    .pages {
+    .page {
         flex: 1;
-        overflow-y: auto;
         min-height: 0;
-    }
-    section {
+        overflow-y: auto;
         display: flex;
         flex-direction: column;
-        gap: 0.35rem;
+        gap: 0.6rem;
+        padding: 0.15rem 0.2rem 0.5rem;
     }
-    section[hidden] {
-        display: none;
+    /* The page scrolls; its sections keep their height. */
+    .page > :global(*) {
+        flex-shrink: 0;
     }
-    .intro {
-        margin: 0 0 0.25rem;
-        font-size: 0.85rem;
-        opacity: 0.85;
+
+    /* ── Essentials ── */
+    .essentials {
+        display: flex;
+        flex-direction: column;
+        gap: 0.65rem;
+        padding: 0.75rem;
+        border-radius: var(--dt-radius);
+        background: var(--dt-card);
+        box-shadow: 0 0 0 1px var(--dt-divider);
     }
-    .notice {
-        margin: 0;
-        font-size: 0.85rem;
-        padding: 0.3rem 0.5rem;
-        border-left: 3px solid var(--color-level-info, #3a6ea5);
-        background: rgba(0, 0, 0, 0.1);
+    .identity {
+        display: flex;
+        gap: 0.75rem;
+        align-items: center;
     }
-    .notice.warning {
-        border-left-color: var(--color-level-warning, #c98a00);
+    .avatar {
+        all: unset;
+        position: relative;
+        flex: none;
+        width: 4.5rem;
+        height: 4.5rem;
+        border-radius: var(--dt-radius);
+        overflow: hidden;
+        cursor: pointer;
+        /* Dark in both themes: Foundry's default icons are white. */
+        background: radial-gradient(circle at 50% 35%, #3a3d47, #1a1b20);
+        box-shadow:
+            0 0 0 2px var(--dt-accent),
+            0 2px 6px rgba(0, 0, 0, 0.25);
     }
-    h4 {
-        margin: 0.35rem 0 0;
-        font-size: 0.9rem;
+    .avatar img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
         border: none;
     }
-    .presets {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
-        gap: 0.35rem;
+    .avatar-edit {
+        position: absolute;
+        inset: auto 0 0 0;
+        display: flex;
+        justify-content: center;
+        padding: 0.1rem 0;
+        font-size: 0.65rem;
+        color: #fff;
+        background: rgba(0, 0, 0, 0.55);
+        opacity: 0;
+        transition: opacity 0.15s ease;
     }
-    .preset {
+    .avatar:hover .avatar-edit,
+    .avatar:focus-visible .avatar-edit {
+        opacity: 1;
+    }
+    .avatar:focus-visible {
+        outline: 2px solid var(--dt-accent);
+        outline-offset: 2px;
+    }
+    .identity-fields {
+        flex: 1;
+        min-width: 0;
         display: flex;
         flex-direction: column;
-        align-items: flex-start;
-        text-align: left;
+        gap: 0.4rem;
+    }
+    input.name {
         height: auto;
-        line-height: 1.3;
-        padding: 0.4rem 0.5rem;
-        white-space: normal;
+        font-size: 1.5rem;
+        font-weight: 700;
+        font-family: inherit;
+        padding: 0.1rem 0.35rem;
+        background: transparent;
+        border: none;
+        border-bottom: 1px solid var(--dt-divider);
+        border-radius: 0;
+        color: var(--dt-text);
     }
-    .preset span {
+    input.name:focus {
+        border-bottom-color: var(--dt-accent);
+        box-shadow: none;
+        outline: none;
+    }
+    input.name.needs-name {
+        border-bottom-color: var(--dt-error);
+    }
+    .identity-row {
+        display: flex;
+        gap: 0.6rem;
+        align-items: center;
+        flex-wrap: wrap;
+    }
+    .category {
+        flex: 1;
+        min-width: 10rem;
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+    }
+    .category select {
+        flex: 1;
+    }
+    .field-label {
         font-size: 0.75rem;
-        opacity: 0.8;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--dt-muted);
+        white-space: nowrap;
     }
-    .preset.applied {
-        border-color: var(--color-level-success, #3a3);
-        box-shadow: 0 0 0 1px var(--color-level-success, #3a3);
+    .toggle-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        padding: 0.15rem 0.65rem;
+        border-radius: 2px;
+        font-size: 0.8rem;
+        cursor: pointer;
+        color: var(--dt-muted);
+        box-shadow: inset 0 0 0 1px var(--dt-divider);
+        user-select: none;
+    }
+    .toggle-pill input {
+        position: absolute;
+        opacity: 0;
+        pointer-events: none;
+    }
+    .toggle-pill.on {
+        background: var(--dt-accent);
+        color: var(--dt-on-accent);
+        box-shadow: none;
+    }
+    .toggle-pill:focus-within {
+        outline: 2px solid var(--dt-accent);
+        outline-offset: 1px;
+    }
+    .what {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.4rem 0.6rem;
+        align-items: center;
+        padding-top: 0.55rem;
+        border-top: 1px solid var(--dt-divider);
+    }
+    .segmented {
+        display: inline-flex;
+        justify-self: start;
+        border-radius: 2px;
+        padding: 2px;
+        background: var(--dt-card-dark);
+        box-shadow: inset 0 0 0 1px var(--dt-divider);
+    }
+    .segmented button {
+        all: unset;
+        cursor: pointer;
+        padding: 0.2rem 0.9rem;
+        border-radius: 1px;
+        font-size: 0.85rem;
+        font-weight: 600;
+        color: var(--dt-muted);
+    }
+    .segmented button:hover {
+        color: var(--dt-text);
+    }
+    .segmented button.active {
+        background: linear-gradient(
+            to right,
+            var(--dt-header-from),
+            var(--dt-header-to)
+        );
+        color: #fff;
+        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    }
+    .segmented button:focus-visible {
+        outline: 2px solid var(--dt-accent);
+        outline-offset: 1px;
+    }
+    .shape-fields {
+        grid-column: 2;
+        display: flex;
+        align-items: center;
+        gap: 0.4rem 0.9rem;
+        flex-wrap: wrap;
+        min-height: 1.75rem;
+    }
+    .inline-field {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.35rem;
+        font-weight: 600;
+        font-size: 0.85rem;
+    }
+    .inline-field input {
+        width: 4.5rem;
+    }
+    .shape-hint {
+        flex-basis: 100%;
+        font-size: 0.78rem;
+        color: var(--dt-muted);
+    }
+    .example {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        flex-wrap: wrap;
+        padding-top: 0.55rem;
+        border-top: 1px dashed var(--dt-divider);
+    }
+    .example select {
+        width: auto;
+        font-size: 0.8rem;
+        color: var(--dt-accent);
+        font-weight: 600;
+    }
+    .applied {
+        font-size: 0.78rem;
+        color: var(--dt-muted);
+    }
+
+    .description {
+        background: var(--dt-card-dark);
+        box-shadow: inset 0 0 0 1px var(--dt-divider);
+    }
+    .description :global(.editor) {
+        min-height: 5rem;
+    }
+    .description :global(.editor-container) {
+        padding: 0.3rem 0.55rem;
+    }
+    .limits {
+        grid-column: 2;
     }
     button.link {
         all: unset;
         cursor: pointer;
-        text-decoration: underline;
-    }
-    fieldset {
-        display: flex;
-        flex-direction: column;
-        gap: 0.25rem;
-    }
-    .row {
-        display: flex;
-        gap: 0.5rem;
-        align-items: end;
-    }
-    .row > label {
-        flex: 1;
-    }
-    .row.three > label {
-        flex: 1 1 0;
-    }
-    label {
-        display: flex;
-        flex-direction: column;
-        font-size: 0.85rem;
-    }
-    label.check {
-        flex-direction: row;
+        display: inline-flex;
         align-items: center;
         gap: 0.25rem;
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--dt-accent);
     }
-    button.inline {
+    button.link:hover,
+    button.link:focus-visible {
+        text-decoration: underline;
+    }
+    button.link i {
+        font-size: 0.7rem;
+    }
+
+    /* ── Section contents ── */
+    .add-methods {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 0.4rem;
+    }
+    .kind-tile {
+        all: unset;
+        box-sizing: border-box;
+        cursor: pointer;
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.15rem 0.5rem;
+        align-items: center;
+        padding: 0.55rem 0.65rem;
+        background: var(--dt-card-dark);
+        box-shadow: inset 0 0 0 1px var(--dt-divider);
+    }
+    .kind-tile i {
+        grid-row: span 2;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.9rem;
+        height: 1.9rem;
+        background: var(--dt-accent);
+        color: var(--dt-on-accent);
+        font-size: 0.85rem;
+    }
+    .kind-label {
+        font-weight: 700;
+        font-size: 0.9rem;
+    }
+    .kind-hint {
+        font-size: 0.75rem;
+        line-height: 1.25;
+        color: var(--dt-muted);
+    }
+    .kind-tile:hover,
+    .kind-tile:focus-visible {
+        box-shadow: inset 0 0 0 1px var(--dt-accent);
+        background: var(--dt-card);
+    }
+    /* Once there are methods: one quiet row of kinds to add. */
+    .add-methods.compact {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.3rem;
+    }
+    .add-methods.compact .field-label {
+        margin-right: 0.2rem;
+    }
+    .compact .kind-tile {
+        display: inline-flex;
+        gap: 0.35rem;
+        padding: 0.2rem 0.5rem;
+    }
+    .compact .kind-tile i {
         width: auto;
-        flex: none;
+        height: auto;
+        background: none;
+        color: var(--dt-accent);
+        font-size: 0.75rem;
+    }
+    .compact .kind-label {
+        font-size: 0.8rem;
+        font-weight: 600;
+    }
+    .field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
+    }
+    label.check {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        font-size: 0.85rem;
     }
     .hint {
         font-size: 0.8rem;
-        opacity: 0.7;
+        color: var(--dt-muted);
         margin: 0;
+    }
+    .notice {
+        margin: 0;
+        font-size: 0.82rem;
+        padding: 0.35rem 0.55rem;
+        border-radius: 0;
+        border-left: 3px solid var(--color-level-warning, #c98a00);
+        background: var(--dt-card);
+    }
+    fieldset.quarantine {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        border-radius: var(--dt-radius);
+        border-color: var(--dt-divider);
     }
     .quarantine .record {
         font-size: 0.8rem;
@@ -1025,21 +1485,24 @@
         gap: 0.25rem;
         align-items: center;
     }
+    button.inline {
+        width: auto;
+        flex: none;
+    }
     .error {
-        color: var(--color-level-error, #c00);
+        color: var(--dt-error);
+        font-size: 0.85rem;
         margin: 0;
     }
     footer {
         display: flex;
-        gap: 0.35rem;
-        align-items: center;
-        border-top: 1px solid var(--color-border-light-2, #bbb);
-        padding-top: 0.35rem;
+        justify-content: flex-end;
+        border-top: 1px solid var(--dt-divider);
+        padding-top: 0.4rem;
     }
-    footer button {
+    footer .save {
         width: auto;
-    }
-    .spacer {
-        flex: 1;
+        min-width: 8rem;
+        font-weight: 700;
     }
 </style>

@@ -55,16 +55,28 @@ A copy always starts fresh: no progress, no history.
 
 # Creating and editing items
 
-The editor walks through the item in steps; **Next** and **Back** move between them, or click any tab.
+The editor is a single page. The top has what every item needs:
 
-- **Presets**: start from a shape (goal, goal that locks, open-ended tally, repeating batches) or a starter (train with a tool, learn a language, craft, research, work a job, carousing, reputation, recuperate). This only fills in the form; nothing is saved until you click Create or Save.
-- **1 Basics**: name, picture, category, description, hidden from players.
-- **2 Progress**: target, minimum and maximum. Leave the target blank for an open-ended tally; a minimum below 0 lets progress go negative.
-- **3 Methods**: the ways to make progress.
-- **4 Milestones**: what happens along the way, and whether rewards need GM approval.
-- **5 Who can use it**: requirements for the whole item.
+- **Picture and name**: click the picture to choose another. **Hidden from players** hides the whole item.
+- **Category**.
+- **Description**, written right under the name.
+- **What is it?**
+  - **Goal**: progress towards a target, complete once it's reached. Set where it's **done at**, and tick **Lock when done** to stop anyone adding more after that.
+  - **Count**: a running tally with no target, such as reputation.
+  - **Repeating**: keeps counting, with **a batch every** N (ammunition, potions).
 
-Tabs with something to fix show a red count, and saving takes you to the first one.
+  Switching between these keeps your methods and any milestones you set up yourself.
+
+  **Limit progress** adds a **minimum** and **maximum** progress can't go past. Without them, progress stays between 0 and the goal (a count or repeating item has no top). A minimum below 0 lets progress go negative (a reputation); a blank maximum lets a goal run past where it's done. **Remove limits** puts them back.
+- **Start from an example** (new items only): fills the form in from a ready-made activity (train with a tool, learn a language, craft, research, work a job, carousing, reputation, recuperate). Nothing is saved until you click Create.
+
+Everything else is in sections you open when you want them. Each section's header shows whether it's in use (a count or summary) or says **Not used** with **+ Add**:
+
+- **Progression Methods**: how progress is made (below). A new item starts with none: pick a kind from the grid to add one, and more from the row under the cards.
+- **Milestones & rewards**: what happens along the way, and whether rewards need GM approval. The milestone that "done at" or "a batch every" stands for is counted only once you add more to it.
+- **Who can use it**: requirements for the whole item.
+
+A section with something to fix shows a red count, and clicking Create or Save opens it.
 
 ## Methods
 
@@ -76,7 +88,9 @@ Tabs with something to fix show a red count, and saving takes you to the first o
 | Manual entry | Someone types the amount (optionally GM only). |
 | Macro | Runs a macro; it returns the amount, or a roll to look up in the results table. |
 
-**Results** are a list checked top to bottom; the first that matches decides the progress: a natural 20, beating the DC by 5 or more, meeting the DC, … with "otherwise" last. Each result counts as a success, a failure, or neither.
+Each method is a card. Folded, it shows what it does ("Athletics · DC 10 · +1"); open, it shows the kind, its name, its description, and the essentials for that kind: the skill, ability or tool rolled and its DC, or the fixed amount (and whether it counts as a success), or the macro. Leave the DC blank to use the rolled activity's DC, if it has one. The rest sits in sections of the card, again marked as in use or not: **Usage limits**, **Requirements**, and **Image & visibility** (its icon, and hiding it from players). **+ Add** switches usage limits on and the bin in its header switches them off.
+
+A check's **Result** is either **Simple** (**+N on a success**: meet the DC for N, anything else gives nothing; with no DC, each roll adds its total) or a **Results table**. The table is a list of rows checked from the top: **If** the roll matches (a natural 20, beating the DC by 5 or more, meeting the DC, …) **then** it gives that progress, and counts as a success, a failure, or neither. **Otherwise** is last and catches every other roll. **Add a result** adds a row above it. Going back to Simple asks first, since it throws the table away.
 
 **Usage** limits or changes a method after a number of uses: per character, per player, or for everyone together, counting every use, successes, failures or particular results. From use N it can give a different amount, use different results, show a message and stop, or disappear.
 

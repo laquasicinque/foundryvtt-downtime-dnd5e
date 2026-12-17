@@ -1,9 +1,9 @@
 <script lang="ts">
     import { localize } from "../../foundry/i18n";
     /**
-     * Result-band ladder. Plain list in evaluation order: first
-     * match wins, the last "otherwise" row is fixed. Thresholds show their
-     * resulting totals for the current DC.
+     * Result-band ladder, as rows of "if the roll … then …" in evaluation
+     * order: the first match wins, and the last "any other roll" row is
+     * fixed. Thresholds show their resulting totals for the current DC.
      */
     import { randomId } from "../../foundry/utils";
     import {
@@ -69,12 +69,16 @@
         });
     }
 
-    function add(index: number, where: "above" | "below") {
+    /** A new row, above "any other roll" (which stays last). */
+    function add() {
+        const current = snapshot();
+        const last = current.bands.length - 1;
+        const fallback = current.bands[last];
         onchange(
             insertBand(
-                snapshot(),
-                index,
-                where,
+                current,
+                Math.max(last, 0),
+                fallback && isOtherwise(fallback) ? "above" : "below",
                 newConditionalBand(randomId, canUseDc),
             ),
         );
@@ -82,101 +86,159 @@
 </script>
 
 <div class="bands">
-    <div class="title">
-        {localize("downtime-dnd5e.BandsEditor.Results")}
-        <span class="hint"
-            >{localize("downtime-dnd5e.BandsEditor.CheckedTopToBottom")}</span
-        >
-    </div>
+    <p class="hint">
+        {localize("downtime-dnd5e.BandsEditor.CheckedTopToBottom")}
+    </p>
     {#each table.bands as band, index (band.id)}
         {@const otherwise =
             isOtherwise(band) && index === table.bands.length - 1}
         <div class="band" class:otherwise>
             <div class="when">
-                {#if otherwise}
-                    <strong
-                        >{localize(
-                            "downtime-dnd5e.BandsEditor.Otherwise",
-                        )}</strong
-                    >
-                {:else}
-                    {#each band.when as condition, ci (ci)}
-                        <div class="condition">
-                            <select
-                                value={condition.on}
-                                onchange={(e) =>
-                                    patchCondition(index, ci, {
-                                        on: e.currentTarget
-                                            .value as BandCondition["on"],
-                                    })}
-                            >
-                                <option value="MARGIN" disabled={!canUseDc}
-                                    >{localize(
-                                        "downtime-dnd5e.BandsEditor.TotalVsDC",
-                                    )}</option
+                <span class="step"
+                    >{localize(
+                        otherwise
+                            ? "downtime-dnd5e.BandsEditor.Otherwise"
+                            : "downtime-dnd5e.BandsEditor.If",
+                    )}</span
+                >
+                {#if !otherwise}
+                    <div class="conditions">
+                        {#each band.when as condition, ci (ci)}
+                            <div class="condition">
+                                {#if ci > 0}<span class="and"
+                                        >{localize(
+                                            "downtime-dnd5e.BandsEditor.AndWord",
+                                        )}</span
+                                    >{/if}
+                                <select
+                                    value={condition.on}
+                                    onchange={(e) =>
+                                        patchCondition(index, ci, {
+                                            on: e.currentTarget
+                                                .value as BandCondition["on"],
+                                        })}
                                 >
-                                <option value="TOTAL"
-                                    >{localize(
-                                        "downtime-dnd5e.BandsEditor.Total",
-                                    )}</option
+                                    <option value="MARGIN" disabled={!canUseDc}
+                                        >{localize(
+                                            "downtime-dnd5e.BandsEditor.TotalVsDC",
+                                        )}</option
+                                    >
+                                    <option value="TOTAL"
+                                        >{localize(
+                                            "downtime-dnd5e.BandsEditor.Total",
+                                        )}</option
+                                    >
+                                    <option value="NATURAL"
+                                        >{localize(
+                                            "downtime-dnd5e.BandsEditor.NaturalD20",
+                                        )}</option
+                                    >
+                                </select>
+                                <select
+                                    class="op"
+                                    value={condition.op}
+                                    onchange={(e) =>
+                                        patchCondition(index, ci, {
+                                            op: e.currentTarget
+                                                .value as BandCondition["op"],
+                                        })}
                                 >
-                                <option value="NATURAL"
-                                    >{localize(
-                                        "downtime-dnd5e.BandsEditor.NaturalD20",
-                                    )}</option
+                                    <option value="gte">≥</option>
+                                    <option value="gt">&gt;</option>
+                                    <option value="eq">=</option>
+                                    <option value="lte">≤</option>
+                                    <option value="lt">&lt;</option>
+                                </select>
+                                <input
+                                    type="number"
+                                    value={condition.value}
+                                    oninput={(e) => {
+                                        const value =
+                                            e.currentTarget.valueAsNumber;
+                                        if (Number.isFinite(value))
+                                            patchCondition(index, ci, {
+                                                value,
+                                            });
+                                    }}
+                                />
+                                <span class="preview"
+                                    >{describeCondition(
+                                        condition,
+                                        dc,
+                                        localize,
+                                    )}</span
                                 >
-                            </select>
-                            <select
-                                value={condition.op}
-                                onchange={(e) =>
-                                    patchCondition(index, ci, {
-                                        op: e.currentTarget
-                                            .value as BandCondition["op"],
-                                    })}
-                            >
-                                <option value="gte">≥</option>
-                                <option value="gt">&gt;</option>
-                                <option value="eq">=</option>
-                                <option value="lte">≤</option>
-                                <option value="lt">&lt;</option>
-                            </select>
-                            <input
-                                type="number"
-                                value={condition.value}
-                                oninput={(e) => {
-                                    const value = e.currentTarget.valueAsNumber;
-                                    if (Number.isFinite(value))
-                                        patchCondition(index, ci, { value });
-                                }}
-                            />
-                            <span class="preview"
-                                >{describeCondition(
-                                    condition,
-                                    dc,
-                                    localize,
-                                )}</span
-                            >
-                            {#if band.when.length > 1}
-                                <button
-                                    type="button"
-                                    class="icon"
-                                    onclick={() => removeCondition(index, ci)}
-                                    title={localize(
-                                        "downtime-dnd5e.BandsEditor.RemoveCondition",
-                                    )}><i class="fas fa-xmark"></i></button
-                                >
-                            {/if}
-                        </div>
-                    {/each}
-                    <button
-                        type="button"
-                        class="link"
-                        onclick={() => addCondition(index)}
-                        >{localize("downtime-dnd5e.BandsEditor.And")}</button
-                    >
+                                {#if band.when.length > 1}
+                                    <button
+                                        type="button"
+                                        class="icon"
+                                        onclick={() =>
+                                            removeCondition(index, ci)}
+                                        title={localize(
+                                            "downtime-dnd5e.BandsEditor.RemoveCondition",
+                                        )}
+                                        aria-label={localize(
+                                            "downtime-dnd5e.BandsEditor.RemoveCondition",
+                                        )}><i class="fas fa-xmark"></i></button
+                                    >
+                                {/if}
+                            </div>
+                        {/each}
+                        <button
+                            type="button"
+                            class="link"
+                            onclick={() => addCondition(index)}
+                            >{localize(
+                                "downtime-dnd5e.BandsEditor.And",
+                            )}</button
+                        >
+                    </div>
+                    <div class="controls">
+                        <button
+                            type="button"
+                            class="icon"
+                            disabled={index === 0}
+                            onclick={() =>
+                                onchange(moveBand(snapshot(), index, -1))}
+                            title={localize(
+                                "downtime-dnd5e.BandsEditor.MoveUp",
+                            )}
+                            aria-label={localize(
+                                "downtime-dnd5e.BandsEditor.MoveUp",
+                            )}><i class="fas fa-arrow-up"></i></button
+                        >
+                        <button
+                            type="button"
+                            class="icon"
+                            disabled={moveBand(table, index, 1) === table}
+                            onclick={() =>
+                                onchange(moveBand(snapshot(), index, 1))}
+                            title={localize(
+                                "downtime-dnd5e.BandsEditor.MoveDown",
+                            )}
+                            aria-label={localize(
+                                "downtime-dnd5e.BandsEditor.MoveDown",
+                            )}><i class="fas fa-arrow-down"></i></button
+                        >
+                        <button
+                            type="button"
+                            class="icon remove"
+                            onclick={() =>
+                                onchange(removeBand(snapshot(), index))}
+                            title={localize(
+                                "downtime-dnd5e.BandsEditor.Remove",
+                            )}
+                            aria-label={localize(
+                                "downtime-dnd5e.BandsEditor.Remove",
+                            )}><i class="fas fa-trash"></i></button
+                        >
+                    </div>
                 {/if}
             </div>
-            <div class="effect">
+            <div class="then">
+                <span class="step"
+                    >{localize("downtime-dnd5e.BandsEditor.Then")}</span
+                >
                 <DeltaInput
                     delta={band.effect.delta}
                     onchange={(delta) =>
@@ -209,7 +271,7 @@
                         >
                     </select>
                 </label>
-                <label
+                <label class="label"
                     >{localize("downtime-dnd5e.BandsEditor.Label")}
                     <input
                         type="text"
@@ -222,75 +284,76 @@
                     /></label
                 >
             </div>
-            <div class="controls">
-                <button
-                    type="button"
-                    class="icon"
-                    onclick={() => add(index, "above")}
-                    title={localize("downtime-dnd5e.BandsEditor.AddABandAbove")}
-                    ><i class="fas fa-arrow-turn-up"></i></button
-                >
-                {#if !otherwise}
-                    <button
-                        type="button"
-                        class="icon"
-                        onclick={() => add(index, "below")}
-                        title={localize(
-                            "downtime-dnd5e.BandsEditor.AddABandBelow",
-                        )}><i class="fas fa-arrow-turn-down"></i></button
-                    >
-                    <button
-                        type="button"
-                        class="icon"
-                        onclick={() =>
-                            onchange(moveBand(snapshot(), index, -1))}
-                        title={localize("downtime-dnd5e.BandsEditor.MoveUp")}
-                        ><i class="fas fa-arrow-up"></i></button
-                    >
-                    <button
-                        type="button"
-                        class="icon"
-                        onclick={() => onchange(moveBand(snapshot(), index, 1))}
-                        title={localize("downtime-dnd5e.BandsEditor.MoveDown")}
-                        ><i class="fas fa-arrow-down"></i></button
-                    >
-                    <button
-                        type="button"
-                        class="icon"
-                        onclick={() => onchange(removeBand(snapshot(), index))}
-                        title={localize("downtime-dnd5e.BandsEditor.Remove")}
-                        ><i class="fas fa-trash"></i></button
-                    >
-                {/if}
-            </div>
         </div>
     {/each}
+    <button type="button" class="add" onclick={add}
+        ><i class="fas fa-plus"></i>
+        {localize("downtime-dnd5e.BandsEditor.AddAResult")}</button
+    >
 </div>
 
 <style>
     .bands {
         display: flex;
         flex-direction: column;
-        gap: 0.25rem;
-    }
-    .title {
-        font-weight: bold;
-        font-size: 0.85rem;
+        gap: 0.3rem;
     }
     .hint {
-        font-weight: normal;
-        opacity: 0.7;
+        margin: 0;
         font-size: 0.75rem;
+        color: var(--dt-muted, inherit);
+        opacity: 0.85;
     }
     .band {
-        display: grid;
-        grid-template-columns: 1fr 1fr auto;
-        gap: 0.5rem;
-        border-left: 3px solid var(--color-border-light-2, #bbb);
-        padding: 0.25rem 0.5rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        padding: 0.35rem 0.5rem;
+        background: var(--dt-card, transparent);
+        box-shadow:
+            inset 3px 0 0 var(--dt-accent, #888),
+            inset 0 0 0 1px var(--dt-divider, #ccc);
     }
     .band.otherwise {
-        border-left-style: dashed;
+        box-shadow:
+            inset 3px 0 0 var(--dt-divider, #ccc),
+            inset 0 0 0 1px var(--dt-divider, #ccc);
+    }
+    .when,
+    .then {
+        display: flex;
+        gap: 0.5rem;
+        align-items: flex-start;
+    }
+    .then {
+        align-items: end;
+        flex-wrap: wrap;
+    }
+    .step {
+        flex: none;
+        width: 3.2rem;
+        padding-top: 0.3rem;
+        font-size: 0.72rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--dt-accent, inherit);
+    }
+    .then .step {
+        align-self: center;
+        padding-top: 0.8rem;
+    }
+    .otherwise .when .step {
+        width: auto;
+        padding-top: 0;
+    }
+    .conditions {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
+        align-items: flex-start;
     }
     .condition {
         display: flex;
@@ -301,38 +364,64 @@
     .condition select {
         width: auto;
     }
+    .condition select.op {
+        width: 3rem;
+    }
     .condition input {
         width: 4rem;
     }
+    .and {
+        font-size: 0.72rem;
+        font-style: italic;
+        color: var(--dt-muted, inherit);
+    }
     .preview {
         font-size: 0.75rem;
-        opacity: 0.7;
-    }
-    .effect {
-        display: flex;
-        flex-direction: column;
-        gap: 0.25rem;
+        color: var(--dt-muted, inherit);
+        opacity: 0.85;
     }
     label {
         display: flex;
         flex-direction: column;
-        font-size: 0.8rem;
+        font-size: 0.78rem;
+    }
+    label.label {
+        flex: 1 1 8rem;
     }
     .controls {
+        flex: none;
         display: flex;
-        flex-direction: column;
-        gap: 0.125rem;
+        gap: 0.1rem;
     }
     button.icon {
-        width: 1.75rem;
-        height: 1.5rem;
+        width: 1.6rem;
+        height: 1.6rem;
+        min-height: 0;
         line-height: 1;
         padding: 0;
+        border: none;
+        background: transparent;
+        box-shadow: none;
+        font-size: 0.75rem;
+    }
+    button.icon:hover:not(:disabled) {
+        background: var(--dt-divider, #ddd);
+    }
+    button.icon.remove:hover {
+        color: var(--dt-error, #c00);
+    }
+    button.icon:disabled {
+        opacity: 0.3;
     }
     button.link {
         all: unset;
         cursor: pointer;
         font-size: 0.75rem;
-        opacity: 0.8;
+        font-weight: 600;
+        color: var(--dt-accent, inherit);
+    }
+    button.add {
+        width: auto;
+        align-self: flex-start;
     }
 </style>

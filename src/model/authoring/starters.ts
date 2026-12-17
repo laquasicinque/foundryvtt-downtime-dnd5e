@@ -6,7 +6,6 @@
 import {
     createFromPreset,
     otherwiseBand,
-    PRESETS,
     repeatingMilestoneSize,
     type PresetId,
 } from "./editing";
@@ -501,24 +500,6 @@ export type PresetChoice = BlankPresetChoice | StarterPresetChoice;
 
 export const DEFAULT_ITEM_IMG = "icons/svg/book.svg";
 export const DEFAULT_ITEM_NAME: I18nKey = "downtime-dnd5e.Item.DefaultName";
-
-/** Every choice, for the editor's Presets tab. */
-export const PRESET_CHOICES: {
-    choice: PresetChoice;
-    label: I18nKey;
-    hint: I18nKey;
-}[] = [
-    ...PRESETS.map((p) => ({
-        choice: { kind: "blank" as const, id: p.id },
-        label: p.label,
-        hint: p.hint,
-    })),
-    ...STARTERS.map((s) => ({
-        choice: { kind: "starter" as const, id: s.id },
-        label: s.label,
-        hint: s.hint,
-    })),
-];
 
 /**
  * Reshape a draft to a preset: its progress, methods and milestones are
