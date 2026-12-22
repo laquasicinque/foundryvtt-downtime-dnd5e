@@ -1,5 +1,3 @@
-/** General Foundry utilities. */
-
 export function randomId(): string {
     return foundry.utils.randomID();
 }
@@ -20,7 +18,6 @@ export function setProperty(
     foundry.utils.setProperty(object, path, value);
 }
 
-/** Offer `data` to the user as a file download. */
 export function saveDataToFile(
     data: string,
     type: string,

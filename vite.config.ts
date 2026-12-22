@@ -16,6 +16,8 @@ const s_COMPRESS = false; // Set to true to compress the module bundle.
 const s_SOURCEMAPS = true; // Generate sourcemaps for the bundle (recommended).
 const configDir = path.dirname(fileURLToPath(import.meta.url));
 
+const PROXY_SOURCE_PORT = 30000;
+const PROXY_TARGET_PORT = 29999;
 // ATTENTION!
 // You must change `base` and the `proxy` strings replacing `/modules/${s_MODULE_ID}/` with your
 // module or system ID.
@@ -105,7 +107,7 @@ export default defineConfig({
     // resources served with this particular Vite configuration. Modify the proxy rule as necessary for your
     // static resources / project.
     server: {
-        port: 29999,
+        port: PROXY_TARGET_PORT,
         open: "/game",
         strictPort: true, // Prevents switching to a different port if 29999 is unavailable
         // open: false,
@@ -115,14 +117,16 @@ export default defineConfig({
         proxy: {
             // Serves static files from main Foundry server. Languages and templates
             // are left to Vite so they come from src/, not the installed release.
-            [`^(/${s_PACKAGE_ID}/(images|fonts|assets|packs|styles|style.css))`]:
-                "http://127.0.0.1:30000",
+            [`^(/${s_PACKAGE_ID}/(images|fonts|assets|packs|styles|style.css))`]: `http://127.0.0.1:${PROXY_SOURCE_PORT}`,
 
             // All other paths besides package ID path are served from main Foundry server.
-            [`^(?!/${s_PACKAGE_ID}/)`]: "http://127.0.0.1:30000",
+            [`^(?!/${s_PACKAGE_ID}/)`]: `http://127.0.0.1:${PROXY_SOURCE_PORT}`,
 
             // Enable socket.io from main Foundry server.
-            "/socket.io": { target: "ws://127.0.0.1:30000", ws: true },
+            "/socket.io": {
+                target: `ws://127.0.0.1:${PROXY_SOURCE_PORT}`,
+                ws: true,
+            },
         },
     },
 
