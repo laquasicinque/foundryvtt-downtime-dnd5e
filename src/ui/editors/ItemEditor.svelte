@@ -9,6 +9,8 @@
     import type { TrackedItem } from "../../domain/TrackedItem";
     import {
         createFromPreset,
+        DEFAULT_ITEM_IMG,
+        DEFAULT_ITEM_NAME,
         defaultMethod,
         editorChanges,
         methodProblems,
@@ -30,13 +32,6 @@
     } from "../../model/authoring/shape";
     import { confirm } from "../../foundry/dialogs";
     import {
-        applyPreset,
-        DEFAULT_ITEM_IMG,
-        DEFAULT_ITEM_NAME,
-        STARTERS,
-        type StarterId,
-    } from "../../model/authoring/starters";
-    import {
         actionProblems,
         catchUpOnEdit,
         milestoneProblems,
@@ -52,6 +47,7 @@
         StoreRef,
         TrackedItemData,
     } from "../../types/data";
+    import type { SavedDowntimeSource } from "./savedSource";
     import { WORLD_STORE } from "../../model/storage/stores";
     import {
         getCategoriesSync,
@@ -62,7 +58,9 @@
     import MilestonesEditor from "./MilestonesEditor.svelte";
     import MethodEditor from "./MethodEditor.svelte";
     import EditorSection from "./EditorSection.svelte";
+    import RichText from "../RichText.svelte";
     import RichTextEditor from "../RichTextEditor.svelte";
+    import { setReadOnly } from "./readOnly";
     import { METHOD_ICONS } from "../describe";
     import { parseFinite } from "../../lib/values";
 
@@ -72,6 +70,8 @@
         store: StoreRef;
         /** New items: the category to put them in. */
         categoryId?: string | null;
+        /** Instead of an item: a downtime kept in a journal entry. (`store` is then the kind it's shown as.) */
+        saved?: SavedDowntimeSource;
         sheet: { close(): Promise<unknown> };
     };
 
@@ -79,16 +79,23 @@
         item,
         store: storeProp,
         categoryId = null,
+        saved: savedProp,
         sheet,
     }: Props = $props();
 
-    const creating = untrack(() => item === null);
+    /** The downtime from a journal entry being shown or edited. */
+    const viewing = untrack(() => savedProp ?? null);
+    const readOnly = viewing !== null && !viewing.save;
+    setReadOnly(readOnly);
+
+    const creating = untrack(() => item === null && !savedProp?.item);
     const store = untrack(() => item?.store ?? storeProp);
     // The editor works on a snapshot taken when it opens. New items start as
     // a goal with no methods: the page offers the kinds to pick from.
     const original = untrack(
         (): TrackedItemData =>
-            item?.toJSON() ?? {
+            item?.toJSON() ??
+            viewing?.item ?? {
                 ...createFromPreset(
                     "goal",
                     {
@@ -118,8 +125,8 @@
                 counts[event.methodId] = (counts[event.methodId] ?? 0) + 1;
         return counts;
     });
-    /** The saved item's progress, for what saving fires. */
-    const saved = untrack(() =>
+    /** The stored item's progress, for what saving fires. */
+    const stored = untrack(() =>
         item
             ? {
                   value: item.state.value,
@@ -135,24 +142,24 @@
      * with it); others wait for progress to cross them.
      */
     const onSave = $derived.by(() => {
-        if (!saved) return null;
+        if (!stored) return null;
         const edited = syncCompletionMilestones(
             $state.snapshot(draft) as TrackedItemData,
             baselineTarget,
         );
         // Progress as the edited bounds leave it.
-        const value = clampProgress(saved.rawValue, edited.progress);
+        const value = clampProgress(stored.rawValue, edited.progress);
         const completes = catchUpOnEdit(
             original.milestones,
             edited.milestones,
             value,
             fired,
-            saved.completed,
+            stored.completed,
         );
         const waiting = waitingOnEdit(
             original.milestones,
             edited.milestones,
-            saved.value,
+            stored.value,
             value,
             fired,
             completes,
@@ -251,31 +258,18 @@
         draft = withLockWhenDone(snapshot(), lock, randomId);
     }
 
-    /** The example last applied, for the notice. */
-    let applied = $state<string | null>(null);
-
-    function useStarter(id: string) {
-        const starter = STARTERS.find((s) => s.id === id);
-        if (!starter) return;
-        draft = applyPreset(
-            snapshot(),
-            { kind: "starter", id: id as StarterId },
-            randomId,
-            localize,
-        );
-        baselineTarget = draft.progress.target;
-        applied = localize(starter.label);
-        methodOpen = draft.methods[0] ? { [draft.methods[0].id]: true } : {};
-    }
-
     // ── Sections ────────────────────────────────────────────────────────────
 
     type SectionId = "essentials" | "methods" | "milestones" | "access";
 
     const sectionOpen = $state({
         methods: true,
-        milestones: false,
-        access: false,
+        milestones: untrack(
+            () =>
+                readOnly &&
+                original.milestones.some((m) => !isShapeMilestone(original, m)),
+        ),
+        access: untrack(() => readOnly && original.requirements.length > 0),
     });
     /** Method cards open, by id: one just added, to set up straight away. */
     let methodOpen = $state<Record<string, boolean>>({});
@@ -317,16 +311,20 @@
     }
 
     // Opened from the store's sheet (or the world list), so the store is in memory.
-    const categories = untrack(() => getCategoriesSync(store));
+    const categories = untrack(
+        () => viewing?.categories ?? getCategoriesSync(store),
+    );
     /** Other items in the same store, for requirements that point at them. */
-    const otherItems = untrack(() =>
-        getTrackedItemsSync(store)
-            .filter((other) => other.id !== original.id)
-            .map((other) => other.toJSON()),
+    const otherItems = untrack(
+        () =>
+            viewing?.linked ??
+            getTrackedItemsSync(store)
+                .filter((other) => other.id !== original.id)
+                .map((other) => other.toJSON()),
     );
     /** World items, which a character's item can also require progress on. */
     const worldItems = untrack(() =>
-        store.kind === "ACTOR"
+        store.kind === "ACTOR" && !viewing
             ? getTrackedItemsSync(WORLD_STORE).map((other) => other.toJSON())
             : [],
     );
@@ -437,12 +435,14 @@
 
     // Checked as it will be saved (after moving what sits on the target).
     const problems = $derived(
-        blockingProblems(
-            syncCompletionMilestones(
-                $state.snapshot(draft) as TrackedItemData,
-                baselineTarget,
-            ),
-        ),
+        readOnly
+            ? []
+            : blockingProblems(
+                  syncCompletionMilestones(
+                      $state.snapshot(draft) as TrackedItemData,
+                      baselineTarget,
+                  ),
+              ),
     );
     const problemCount = (id: SectionId) =>
         problems.filter((p) => p.section === id).length;
@@ -579,6 +579,7 @@
 
     async function save(event: SubmitEvent) {
         event.preventDefault();
+        if (readOnly) return;
         // The HTML source view passes its edits on only once it loses focus.
         descriptionEditor?.flush();
         error = null;
@@ -604,6 +605,8 @@
                 if (conflicts.length && !(await confirmOverwrite(conflicts)))
                     return;
                 if (Object.keys(changes).length) await item.update(changes);
+            } else if (viewing?.save) {
+                await viewing.save(synced);
             } else {
                 const {
                     id: _id,
@@ -646,8 +649,29 @@
     }
 </script>
 
-<form class="item-editor" bind:this={form} onsubmit={save}>
-    <div class="page">
+<form
+    class="item-editor"
+    class:read-only={readOnly}
+    bind:this={form}
+    onsubmit={save}
+>
+    {#if viewing}
+        <p class="notice">
+            <i class="fas fa-circle-info"></i>
+            {viewing.notice}
+        </p>
+    {/if}
+    <!-- Disabled, no field or button in it works; a drop on one would. -->
+    <fieldset
+        class="page"
+        disabled={readOnly}
+        ondropcapture={readOnly
+            ? (e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+              }
+            : undefined}
+    >
         <div class="essentials">
             <div class="identity">
                 <button
@@ -696,30 +720,36 @@
                                 {/each}
                             </select>
                         </label>
-                        <label class="toggle-pill" class:on={draft.hidden}
-                            ><input
-                                type="checkbox"
-                                bind:checked={draft.hidden}
-                            /><i
-                                class="fas {draft.hidden
-                                    ? 'fa-eye-slash'
-                                    : 'fa-eye'}"
-                            ></i>
-                            {localize(
-                                "downtime-dnd5e.ItemEditor.HiddenFromPlayers",
-                            )}</label
-                        >
+                        {#if !readOnly || draft.hidden}
+                            <label class="toggle-pill" class:on={draft.hidden}
+                                ><input
+                                    type="checkbox"
+                                    bind:checked={draft.hidden}
+                                /><i
+                                    class="fas {draft.hidden
+                                        ? 'fa-eye-slash'
+                                        : 'fa-eye'}"
+                                ></i>
+                                {localize(
+                                    "downtime-dnd5e.ItemEditor.HiddenFromPlayers",
+                                )}</label
+                            >
+                        {/if}
                     </div>
                 </div>
             </div>
 
             <div class="description">
-                <RichTextEditor
-                    bind:this={descriptionEditor}
-                    label=""
-                    name="description"
-                    bind:value={draft.description}
-                />
+                {#if readOnly}
+                    <RichText html={draft.description} />
+                {:else}
+                    <RichTextEditor
+                        bind:this={descriptionEditor}
+                        label=""
+                        name="description"
+                        bind:value={draft.description}
+                    />
+                {/if}
             </div>
 
             <div class="what">
@@ -845,43 +875,6 @@
                     </div>
                 {/if}
             </div>
-
-            {#if creating}
-                <div class="example">
-                    <select
-                        value=""
-                        aria-label={localize(
-                            "downtime-dnd5e.ItemEditor.StartFromExample",
-                        )}
-                        onchange={(e) => {
-                            useStarter(e.currentTarget.value);
-                            e.currentTarget.value = "";
-                        }}
-                    >
-                        <option value=""
-                            >{localize(
-                                "downtime-dnd5e.ItemEditor.StartFromExample",
-                            )}</option
-                        >
-                        {#each STARTERS as starter (starter.id)}
-                            <option
-                                value={starter.id}
-                                title={localize(starter.hint)}
-                                >{localize(starter.label)}</option
-                            >
-                        {/each}
-                    </select>
-                    {#if applied}
-                        <span class="applied"
-                            ><i class="fas fa-wand-magic-sparkles"></i>
-                            {localize(
-                                "downtime-dnd5e.ItemEditor.ExampleApplied",
-                                { example: applied },
-                            )}</span
-                        >
-                    {/if}
-                </div>
-            {/if}
         </div>
 
         <EditorSection
@@ -920,28 +913,33 @@
                     {localize("downtime-dnd5e.ItemEditor.NoMethodsYetAdd")}
                 </p>
             {/if}
-            <div class="add-methods" class:compact={draft.methods.length > 0}>
-                {#if draft.methods.length}
-                    <span class="field-label"
-                        >{localize("downtime-dnd5e.ItemEditor.AddMethod")}</span
-                    >
-                {/if}
-                {#each ADDABLE_KINDS as { kind, hint } (kind)}
-                    <button
-                        type="button"
-                        class="kind-tile"
-                        title={localize(hint)}
-                        onclick={() => addMethod(kind)}
-                        ><i class="fas {METHOD_ICONS[kind]}"></i>
-                        <span class="kind-label"
-                            >{localize(METHOD_KIND_LABELS[kind])}</span
+            {#if !readOnly}<div
+                    class="add-methods"
+                    class:compact={draft.methods.length > 0}
+                >
+                    {#if draft.methods.length}
+                        <span class="field-label"
+                            >{localize(
+                                "downtime-dnd5e.ItemEditor.AddMethod",
+                            )}</span
                         >
-                        {#if !draft.methods.length}
-                            <span class="kind-hint">{localize(hint)}</span>
-                        {/if}
-                    </button>
-                {/each}
-            </div>
+                    {/if}
+                    {#each ADDABLE_KINDS as { kind, hint } (kind)}
+                        <button
+                            type="button"
+                            class="kind-tile"
+                            title={localize(hint)}
+                            onclick={() => addMethod(kind)}
+                            ><i class="fas {METHOD_ICONS[kind]}"></i>
+                            <span class="kind-label"
+                                >{localize(METHOD_KIND_LABELS[kind])}</span
+                            >
+                            {#if !draft.methods.length}
+                                <span class="kind-hint">{localize(hint)}</span>
+                            {/if}
+                        </button>
+                    {/each}
+                </div>{/if}
         </EditorSection>
 
         <EditorSection
@@ -1040,7 +1038,7 @@
                 {/each}
             </fieldset>
         {/if}
-    </div>
+    </fieldset>
 
     {#if onSave?.completes}
         <p class="notice warning">
@@ -1062,16 +1060,16 @@
     {#if error}
         <p class="error">{error}</p>
     {/if}
-    <footer>
-        <button type="submit" class="save" disabled={saving}
-            ><i class="fas {creating ? 'fa-plus' : 'fa-save'}"></i>
-            {localize(
-                creating
-                    ? "downtime-dnd5e.ItemEditor.Create"
-                    : "downtime-dnd5e.ItemEditor.Save",
-            )}</button
-        >
-    </footer>
+    {#if !readOnly}<footer>
+            <button type="submit" class="save" disabled={saving}
+                ><i class="fas {creating ? 'fa-plus' : 'fa-save'}"></i>
+                {localize(
+                    creating
+                        ? "downtime-dnd5e.ItemEditor.Create"
+                        : "downtime-dnd5e.ItemEditor.Save",
+                )}</button
+            >
+        </footer>{/if}
 </form>
 
 <style>
@@ -1329,24 +1327,6 @@
         font-size: 0.78rem;
         color: var(--dt-muted);
     }
-    .example {
-        display: flex;
-        align-items: center;
-        gap: 0.6rem;
-        flex-wrap: wrap;
-        padding-top: 0.55rem;
-        border-top: 1px dashed var(--dt-divider);
-    }
-    .example select {
-        width: auto;
-        font-size: 0.8rem;
-        color: var(--dt-accent);
-        font-weight: 600;
-    }
-    .applied {
-        font-size: 0.78rem;
-        color: var(--dt-muted);
-    }
 
     .description {
         background: var(--dt-card-dark);
@@ -1504,5 +1484,20 @@
         width: auto;
         min-width: 8rem;
         font-weight: 700;
+    }
+    .page {
+        border: 0;
+        margin: 0;
+        min-width: 0;
+    }
+    /* Buttons that would change something; the one chosen of a set stays. */
+    .read-only :global(button:disabled:not(.avatar, .active)),
+    .read-only .avatar-edit {
+        display: none;
+    }
+    .read-only
+        :global(:is(input:not([type="checkbox"]), select, textarea):disabled) {
+        opacity: 1;
+        cursor: default;
     }
 </style>

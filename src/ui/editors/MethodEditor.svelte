@@ -46,6 +46,7 @@
     import UsageEditor from "./UsageEditor.svelte";
     import DeltaInput from "./DeltaInput.svelte";
     import EditorSection from "./EditorSection.svelte";
+    import { isReadOnly, pressOnKey } from "./readOnly";
     import { isOneOf } from "../../lib/guards";
     import { parseFinite } from "../../lib/values";
 
@@ -244,6 +245,8 @@
         ].filter((part) => part !== null),
     );
 
+    const readOnly = isReadOnly();
+
     // Saving was stopped: open the card, and whatever in it is set up, on its problems.
     $effect(() => {
         if (!reveal) return;
@@ -258,11 +261,15 @@
 
 <div class="method-card" class:open data-method-id={method.id}>
     <header>
-        <button
-            type="button"
+        <svelte:element
+            this={readOnly ? "div" : "button"}
+            type={readOnly ? undefined : "button"}
+            role="button"
+            tabindex="0"
             class="toggle"
             aria-expanded={open}
             onclick={() => (open = !open)}
+            onkeydown={readOnly ? pressOnKey(() => (open = !open)) : undefined}
         >
             <i class="fas fa-chevron-right chevron"></i>
             <span
@@ -293,7 +300,7 @@
                     {problemCount}</span
                 >
             {/if}
-        </button>
+        </svelte:element>
         <div class="controls">
             <button
                 type="button"

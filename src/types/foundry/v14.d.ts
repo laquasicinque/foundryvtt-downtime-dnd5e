@@ -76,6 +76,11 @@ declare namespace Foundry.v14 {
             data: object,
             operation?: { keepId?: boolean },
         ): Promise<T | undefined>;
+        /** `pack`: create them in that compendium. */
+        createDocuments(
+            data: object[],
+            operation?: { keepId?: boolean; pack?: string },
+        ): Promise<T[]>;
     }
 
     /** A compendium index entry (what `fromUuidSync` gives for unloaded compendium documents). */
@@ -84,6 +89,8 @@ declare namespace Foundry.v14 {
         uuid: string;
         name?: string;
         type?: string;
+        /** Journal entries': only the fields in `CONFIG.JournalEntry.compendiumIndexFields`. */
+        flags?: unknown;
     }
 
     interface Actor extends Document {
@@ -141,7 +148,16 @@ declare namespace Foundry.v14 {
         applyMode(data: object, mode: string): void;
     }
 
+    interface Folder extends Document {}
+
+    interface FolderClass {
+        /** Ask for the folder's name and create it; null if cancelled. */
+        createDialog(data: object): Promise<Folder | null | undefined>;
+    }
+
     interface JournalEntry extends Document {
+        /** `keepId`: the copy has the same id. Not saved. */
+        clone(changes: object, options?: { keepId?: boolean }): this;
         readonly pages: Collection<JournalEntryPage>;
     }
 
@@ -254,6 +270,60 @@ declare namespace Foundry.v14 {
         readonly prototype: ApplicationV2;
     }
 
+    interface DocumentSheetV2 extends ApplicationV2 {
+        readonly document: Document;
+        _toggleDisabled(disabled: boolean): void;
+    }
+
+    interface DocumentSheetV2Class {
+        new (options?: object): DocumentSheetV2;
+        readonly prototype: DocumentSheetV2;
+    }
+
+    /** The parts of a directory tab's header context the module changes. */
+    interface DirectoryHeaderContext {
+        searchMode: { placeholder: string };
+    }
+
+    /** A sidebar tab listing a collection's documents in folders. */
+    interface DocumentDirectory extends ApplicationV2 {
+        /** Bring it to the front, unfolding the sidebar. */
+        activate(): void;
+        /** false: not for this user. */
+        _canRender(options: object): false | void;
+        _prepareHeaderContext(
+            context: DirectoryHeaderContext,
+            options: object,
+        ): Promise<void>;
+        /** Sets the context's `tree`, which it shares with the collection. */
+        _prepareDirectoryContext(
+            context: object,
+            options: object,
+        ): Promise<void>;
+        _onRender(context: object, options: object): Promise<void>;
+        _onCreateEntry(event: Event, target: HTMLElement): unknown;
+        _onCreateFolder(event: Event, target: HTMLElement): unknown;
+        _onDrop(event: DragEvent): unknown;
+        _handleDroppedEntry(
+            target: HTMLElement | null,
+            data: object,
+        ): Promise<unknown>;
+        /** What a duplicate has different from `document`. */
+        _prepareDuplicateData(document: Document): { name: string };
+    }
+
+    interface DocumentDirectoryClass {
+        new (options?: object): DocumentDirectory;
+        readonly prototype: DocumentDirectory;
+    }
+
+    interface SidebarTab {
+        tooltip?: string;
+        icon?: string;
+        documentName?: string;
+        gmOnly?: boolean;
+    }
+
     /** What a dialog button's callback gets as its second argument. */
     interface DialogButton {
         form?: HTMLFormElement | null;
@@ -357,8 +427,21 @@ declare namespace Foundry.v14 {
     interface CompendiumCollection {
         /** "scope.name". */
         readonly collection: string;
+        readonly documentName: string;
+        readonly title: string;
         readonly locked: boolean;
+        /** Whether the user can open it. */
+        readonly visible: boolean;
+        /** Has the usual fields; `getIndex` loads those added in `CONFIG`. */
+        readonly index: Collection<IndexEntry>;
         getIndex(): Promise<Iterable<IndexEntry>>;
+        readonly metadata: {
+            readonly packageType: "world" | "system" | "module";
+        };
+        testUserPermission(
+            user: User,
+            permission: keyof OwnershipLevels,
+        ): boolean;
     }
 
     interface ClientSettings {
@@ -388,7 +471,14 @@ declare namespace Foundry.v14 {
         readonly scenes: Collection<Scene>;
         readonly items: Collection<Item>;
         readonly macros: Collection<Macro>;
-        readonly journal: Collection<JournalEntry>;
+        readonly folders: Collection<Folder>;
+        readonly journal: Collection<JournalEntry> & {
+            /** Undefined if the user cancels. `dialog`: ask before replacing the one with its id. */
+            importDocument(
+                document: JournalEntry,
+                options?: { dialog?: boolean },
+            ): Promise<JournalEntry | undefined>;
+        };
         readonly messages: Collection<ChatMessage>;
         readonly packs: Collection<CompendiumCollection>;
     }
@@ -414,6 +504,15 @@ declare namespace Foundry.v14 {
     interface Config {
         readonly queries: Record<string, QueryHandler>;
         readonly sounds: { readonly dice: string };
+        /** Fields compendium indexes have besides the usual ones, set before the world loads. */
+        readonly JournalEntry: { readonly compendiumIndexFields: string[] };
+        readonly Folder: { readonly documentClass: FolderClass };
+        /** The classes `ui` is made from. */
+        readonly ui: {
+            /** `TABS`: in the order they're shown. */
+            readonly sidebar: { readonly TABS: Record<string, SidebarTab> };
+            [name: string]: unknown;
+        };
     }
 
     interface Const {
@@ -469,7 +568,11 @@ declare namespace Foundry.v14 {
         readonly applications: {
             readonly api: {
                 readonly ApplicationV2: ApplicationV2Class;
+                readonly DocumentSheetV2: DocumentSheetV2Class;
                 readonly DialogV2: DialogV2Class;
+            };
+            readonly sidebar: {
+                readonly DocumentDirectory: DocumentDirectoryClass;
             };
             /** Open applications by id. */
             readonly instances: Map<string, ApplicationV2>;
@@ -511,6 +614,19 @@ declare namespace Foundry.v14 {
                 };
             };
             readonly apps: {
+                readonly DocumentSheetConfig: {
+                    /** Entries choose it with the flag `core.sheetClass`: "scope.ClassName". */
+                    registerSheet(
+                        documentClass: DocumentClass<Document>,
+                        scope: string,
+                        sheetClass: DocumentSheetV2Class,
+                        options: {
+                            label: string;
+                            canBeDefault: boolean;
+                            canConfigure: boolean;
+                        },
+                    ): void;
+                };
                 readonly FilePicker: {
                     readonly implementation: new (options: {
                         type: "image";

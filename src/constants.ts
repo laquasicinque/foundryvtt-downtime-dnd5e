@@ -19,6 +19,12 @@ export const CONSTANTS = {
         worldStore: "worldStore",
         /** V3 world store: the tracked item on a journal page. */
         item: "item",
+        /** A saved downtime: on a compendium's journal entry, the item without its methods. */
+        compendiumItem: "compendiumItem",
+        /** A saved downtime: on one of the entry's pages, that method. */
+        compendiumMethod: "compendiumMethod",
+        /** On a journal folder: made in the sidebar's Downtimes tab, so listed there. */
+        downtimeFolder: "downtimeFolder",
     },
     SETTINGS: {
         worldActivities: "activities",

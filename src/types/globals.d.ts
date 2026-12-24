@@ -7,9 +7,10 @@ declare const foundry: Foundry.latest.Namespace;
 declare const ChatMessage: Foundry.latest.ChatMessageClass;
 declare const dnd5e: Dnd5e.latest.Namespace;
 
-declare function fromUuid(
-    uuid: string,
-): Promise<Foundry.latest.Document | null>;
+/** `T`: the type expected there. Not checked: a uuid can lead to any document. */
+declare function fromUuid<
+    T extends Foundry.latest.Document = Foundry.latest.Document,
+>(uuid: string): Promise<T | null>;
 
 declare function fromUuidSync(
     uuid: string,

@@ -10,12 +10,15 @@ import {
 import { showApplication } from "../../foundry/applications";
 import { randomId } from "../../foundry/utils";
 import ItemEditor from "./ItemEditor.svelte";
+import type { SavedDowntimeSource } from "./savedSource";
 
 type ItemEditorContext = {
     /** null: a new item for `store`. */
     item: TrackedItem | null;
     store: StoreRef;
     categoryId: Id | null;
+    /** Instead of an item: a downtime kept in a journal entry. */
+    saved?: SavedDowntimeSource;
 };
 
 /** GM editor for one tracked item, new or existing: the essentials, then a section for each thing to opt into. */
@@ -48,6 +51,7 @@ export class ItemEditorApp extends SvelteApplication<ItemEditorContext> {
             item: this.item,
             store: (this.item?.store ?? this.options.store) as StoreRef,
             categoryId: (this.options.categoryId as Id | null) ?? null,
+            saved: this.options.saved as SavedDowntimeSource | undefined,
         };
     }
 }
@@ -81,5 +85,16 @@ export function openNewTrackedItemEditor(
         item: null,
         store,
         categoryId,
+    } as never).render({ force: true });
+}
+
+/** The form for a new downtime in the sidebar's Downtimes tab; nothing is created until it's saved. */
+export function openNewSavedDowntime(saved: SavedDowntimeSource) {
+    void new ItemEditorApp({
+        id: `${CONSTANTS.MODULE_ID}-item-editor-new-${randomId()}`,
+        item: null,
+        store: { kind: "ACTOR", actorUuid: "" },
+        categoryId: null,
+        saved,
     } as never).render({ force: true });
 }

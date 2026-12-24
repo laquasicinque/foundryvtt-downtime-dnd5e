@@ -1,0 +1,147 @@
+{
+    "_id": "sNDEkG4MIND1znQO",
+    "name": "Carousing",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "sNDEkG4MIND1znQO",
+                "item": {
+                    "img": "icons/consumables/drinks/alcohol-beer-stein-wooden-brown.webp",
+                    "description": "<p>Nights out make contacts, and sometimes trouble. Progress counts contacts; trouble shows as failures in the history.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": null,
+                        "min": 0,
+                        "max": null
+                    },
+                    "requirements": [],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [],
+                    "name": "Carousing"
+                },
+                "methodIds": [
+                    "iHyl9EKuB8TqNK9b"
+                ],
+                "category": {
+                    "name": "Social",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "Pp4kCJCMaj5HL0K6",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>Nights out make contacts, and sometimes trouble. Progress counts contacts; trouble shows as failures in the history.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "o8603uwqleMVOKdq",
+            "name": "A night out",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "iHyl9EKuB8TqNK9b",
+                        "name": "A night out",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "SKILL",
+                        "skill": "per",
+                        "dc": 12,
+                        "results": {
+                            "bands": [
+                                {
+                                    "id": "5bCypGeYNSaws49p",
+                                    "label": "Made a friend",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 2
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "YUEWMagf3dQWWtkF",
+                                    "label": "New contact",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 0
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 1
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "nF6HIaH0RTG0SZuo",
+                                    "label": "Trouble",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": -5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 0
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                },
+                                {
+                                    "id": "MPTo8xurmlD5uifo",
+                                    "label": "",
+                                    "when": [],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 0
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

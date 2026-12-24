@@ -326,10 +326,7 @@ export async function documentByUuid(uuid: string): Promise<unknown> {
 export async function documentData(
     uuid: string,
 ): Promise<{ documentName: string; data: Record<string, unknown> } | null> {
-    const doc = (await fromUuid(uuid)) as {
-        documentName: string;
-        toObject(): Record<string, unknown>;
-    } | null;
+    const doc = await fromUuid(uuid);
     return doc
         ? { documentName: doc.documentName, data: doc.toObject() }
         : null;
@@ -346,12 +343,9 @@ export interface ItemMatchFields {
 export async function itemMatchFields(
     uuid: string,
 ): Promise<ItemMatchFields | null> {
-    const doc = (await fromUuid(uuid)) as {
-        name?: string;
-        system?: { identifier?: string };
-        _stats?: { compendiumSource?: string | null };
-        pack?: string | null;
-    } | null;
+    const doc = await fromUuid<
+        Foundry.latest.Document & { system?: { identifier?: string } }
+    >(uuid);
     if (!doc) return null;
     return {
         name: doc.name ?? null,

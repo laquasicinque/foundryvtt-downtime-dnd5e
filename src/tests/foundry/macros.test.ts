@@ -9,8 +9,6 @@ import {
 import {
     allowsActorItems,
     isTrustedMacro,
-    sampleMacro,
-    upgradeSampleMacro,
     type Macro,
 } from "../../foundry/macros";
 
@@ -134,94 +132,5 @@ describe("isTrustedMacro", () => {
                 ),
             ).toBe(false);
         });
-    });
-});
-
-describe("sample macros", () => {
-    const LEVELS = { NONE: 0, LIMITED: 1, OBSERVER: 2, OWNER };
-    const sample = (
-        name: string,
-        command: string,
-        extra: Parameters<typeof macro>[0] = {},
-    ) => {
-        const made = macro(extra) as unknown as Record<string, unknown>;
-        made.name = name;
-        made.command = command;
-        made.update = vi.fn(async () => made);
-        return made as unknown as Macro & {
-            update: ReturnType<typeof vi.fn>;
-        };
-    };
-    let macros: Macro[] = [];
-    beforeEach(() => {
-        const users = [gm, player];
-        vi.stubGlobal("game", {
-            users: {
-                contents: users,
-                get: (id: string) => users.find((user) => user.id === id),
-            },
-            macros: {
-                find: (test: (m: Macro) => boolean) => macros.find(test),
-                getName: (name: string) => macros.find((m) => m.name === name),
-            },
-        });
-        vi.stubGlobal("CONST", { DOCUMENT_OWNERSHIP_LEVELS: LEVELS });
-    });
-    afterEach(() => {
-        vi.unstubAllGlobals();
-    });
-
-    it("finds the one marked as the sample, else one named so with its script", () => {
-        const marked = sample("Renamed", "changed", {
-            flags: { "downtime-dnd5e": { sample: "celebrate" } },
-        });
-        const older = sample("Celebrate", "// ours");
-        macros = [older, marked];
-        expect(sampleMacro("celebrate", "Celebrate", "// ours")).toBe(marked);
-        macros = [older];
-        expect(sampleMacro("celebrate", "Celebrate", "// ours")).toBe(older);
-        // Only named so: someone else's.
-        macros = [sample("Celebrate", "// theirs")];
-        expect(sampleMacro("celebrate", "Celebrate", "// ours")).toBeNull();
-    });
-
-    it("marks an older one, raises its default ownership and allows it for actors' items if trusted", async () => {
-        const older = sample("Celebrate", "// ours");
-        await upgradeSampleMacro(older, "celebrate", {
-            allowFromActorItems: true,
-            defaultOwnership: "LIMITED",
-        });
-        expect(older.update).toHaveBeenCalledWith({
-            "flags.downtime-dnd5e.sample": "celebrate",
-            "ownership.default": LEVELS.LIMITED,
-            "flags.downtime-dnd5e.allowFromActorItems": true,
-        });
-
-        // A player owns it: never allowed for actors' items.
-        const owned = sample("Celebrate", "// ours", {
-            ownership: { [player.id]: OWNER },
-        });
-        await upgradeSampleMacro(owned, "celebrate", {
-            allowFromActorItems: true,
-        });
-        expect(owned.update).toHaveBeenCalledWith({
-            "flags.downtime-dnd5e.sample": "celebrate",
-        });
-
-        // Already as samples are made now: left alone.
-        const current = sample("Celebrate", "// ours", {
-            ownership: { default: LEVELS.OBSERVER },
-            flags: {
-                "downtime-dnd5e": {
-                    sample: "celebrate",
-                    allowFromActorItems: true,
-                },
-            },
-        });
-        await upgradeSampleMacro(current, "celebrate", {
-            allowFromActorItems: true,
-            defaultOwnership: "LIMITED",
-        });
-        expect(current.update).not.toHaveBeenCalled();
     });
 });

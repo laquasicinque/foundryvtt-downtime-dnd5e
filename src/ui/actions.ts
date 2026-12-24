@@ -29,7 +29,8 @@ import { notifyInfo, notifyWarn } from "../foundry/notifications";
 import { escapeHTML as escape } from "../foundry/utils";
 import { useMethodInteractive } from "../runtime/methodUse";
 
-async function guarded<T>(
+/** Run `fn`; a failure becomes a notification naming `label`, and null. */
+export async function guarded<T>(
     label: string,
     fn: () => Promise<T>,
 ): Promise<T | null> {
@@ -58,14 +59,6 @@ export async function nudgeProgress(item: TrackedItem, delta: number) {
 /** GM: set progress to `value` without a prompt (the progress bar's inline field). */
 export async function setProgressTo(item: TrackedItem, value: number) {
     await guarded(item.name, () => item.set(value));
-}
-
-/** GM: add the sample downtimes to the actor and the world. */
-export async function createSampleDowntimes(actorUuid: string) {
-    await guarded(
-        localize("downtime-dnd5e.DowntimeTab.AddSampleDowntimes"),
-        () => v3Api.createSampleDowntimes(actorUuid),
-    );
 }
 
 export const BLOCKER_TEXT: Record<RevertBlocker["kind"], I18nKey> = {
@@ -298,7 +291,7 @@ export async function setLocked(item: TrackedItem, locked: boolean) {
     await guarded(item.name, () => item.setState({ locked }));
 }
 
-/** GM: open the form for a new item (presets are on its first tab). */
+/** GM: open the form for a new item. */
 export async function createTrackedItem(
     store: StoreRef,
     categoryId: string | null = null,

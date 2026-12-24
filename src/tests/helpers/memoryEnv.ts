@@ -5,6 +5,7 @@ import type {
 } from "../../types/commands";
 import type { ActorView } from "../../types/actors";
 import type { ActionCause } from "../../types/data";
+import { readEntry, type EntrySource } from "../../model/storage/compendium";
 import { storeKey } from "../../model/storage/stores";
 import { t } from "./i18n";
 import { counterIds } from "./fixtures";
@@ -41,6 +42,10 @@ export function memoryEnv(
     const hidden = new Set<string>();
     /** Macros allowed to run for players' changes to actors' items. */
     const allowedMacros = new Set<string>();
+    /** Compendium entries by uuid, and those players may add themselves. */
+    const entries = new Map<string, EntrySource>();
+    const forPlayers = new Set<string>();
+    const randomId = counterIds("id");
 
     const effects: ActionEffects = {
         grantItem: async (sourceUuid, quantity, actorUuid, _id, cause) => {
@@ -68,12 +73,16 @@ export function memoryEnv(
         made: typeof made;
         hidden: typeof hidden;
         allowedMacros: typeof allowedMacros;
+        entries: typeof entries;
+        forPlayers: typeof forPlayers;
     } = {
         calls,
         approval: "AUTO",
         made,
         hidden,
         allowedMacros,
+        entries,
+        forPlayers,
         stores: backend,
         effects,
         actors: {
@@ -89,6 +98,12 @@ export function memoryEnv(
             madeFor: async (uuids, cause) =>
                 uuids.filter((uuid) => sameCause(made.get(uuid), cause)),
             macroAllowsActorItems: async (uuid) => allowedMacros.has(uuid),
+            savedDowntime: async (uuid) => {
+                const entry = entries.get(uuid);
+                const saved = entry && readEntry(entry, { randomId, t });
+                return saved ? { ...saved, modifiedTime: 1_000 } : null;
+            },
+            playerMayAdd: async (uuid) => forPlayers.has(uuid),
         },
         // Tiny evaluator for tests: @vars, numbers, + - * / ( ) and floor().
         evaluateFormula: (formula, data) =>
@@ -100,7 +115,7 @@ export function memoryEnv(
             ),
         approvalDefault: () => env.approval,
         now: () => 5_000,
-        randomId: counterIds("id"),
+        randomId,
         t,
     };
     return env;

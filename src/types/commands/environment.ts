@@ -6,6 +6,7 @@ import type {
     StoreRef,
     TrackedItemData,
 } from "../data";
+import type { SavedDowntime } from "../../model/storage/compendium";
 import type { ActorView } from "../actors";
 import type { FormulaEvaluator } from "../rolls";
 import type { Translate } from "../i18n";
@@ -117,6 +118,15 @@ export interface DocumentLookup {
      * marked by its editors to allow it (see `isTrustedMacro`).
      */
     macroAllowsActorItems(uuid: string): Promise<boolean>;
+    /** The downtime saved in a journal entry, or null if there's none or it can't be read. */
+    savedDowntime(
+        uuid: string,
+    ): Promise<(SavedDowntime & { modifiedTime: number | null }) | null>;
+    /**
+     * A player may add the downtime saved in this entry themselves: it's in
+     * a compendium they can open but not edit, so a GM offers it to them.
+     */
+    playerMayAdd(uuid: string, userId: string): Promise<boolean>;
 }
 
 export interface CommandEnv {

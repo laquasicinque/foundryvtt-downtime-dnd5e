@@ -47,6 +47,7 @@ import {
     revertEventFor,
 } from "../rules/revert";
 import type { MilestoneActionStep, RevertContext } from "../../types/revert";
+import { withNewIds } from "../storage/compendium";
 import { itemConfig } from "../storage/storage";
 import type {
     ActionCause,
@@ -84,6 +85,7 @@ import { currentTier } from "../rules/usage";
 import { CommandError, errorText, localized } from "./CommandError";
 import type {
     ActionExecutionContext,
+    AddFromCompendiumCommand,
     ClientRoll,
     Command,
     ImportItemsCommand,
@@ -449,10 +451,11 @@ async function earlierDelivery(
     });
     if (
         command.type === "IMPORT_ITEMS" ||
+        command.type === "ADD_FROM_COMPENDIUM" ||
         (command.type === "TRANSFER" && command.mode === "COPY")
     ) {
         const target =
-            command.type === "IMPORT_ITEMS" ? command.store : command.dest;
+            command.type === "TRANSFER" ? command.dest : command.store;
         const items = (await run.uow.itemsIfExists(target)) ?? [];
         return items.some((i) => i.id.startsWith(prefix))
             ? duplicate([])
@@ -765,6 +768,8 @@ async function dispatch(run: Run, command: Command): Promise<Outcome> {
         case "IMPORT_ITEMS":
             requireGM(run);
             return importTrackedItems(run, command);
+        case "ADD_FROM_COMPENDIUM":
+            return addFromCompendium(run, command);
         case "MOVE_METHOD":
             requireGM(run);
             return moveMethodCommand(run, command);
@@ -2649,6 +2654,64 @@ async function importTrackedItems(
         imported: plan.create.length,
         transferred: plan.renamed,
     };
+}
+
+/** Copies of the downtimes saved in journal entries, with new ids; references among them follow. */
+async function addFromCompendium(
+    run: Run,
+    command: AddFromCompendiumCommand,
+): Promise<Outcome> {
+    const { store } = command;
+    const { documents, randomId, actors } = run.env;
+    const uuids = [...new Set(command.uuids)];
+    if (store.kind === "WORLD") requireGM(run);
+    else if (!run.user.isGM) {
+        if (!(await actors.isOwner(store.actorUuid, run.user.id)))
+            throw new CommandError(
+                "FORBIDDEN",
+                localized("downtime-dnd5e.Error.NotOwner"),
+            );
+        for (const uuid of uuids)
+            if (!(await documents.playerMayAdd(uuid, run.user.id)))
+                throw new CommandError(
+                    "FORBIDDEN",
+                    localized("downtime-dnd5e.Compendium.NotForPlayers"),
+                );
+    }
+    const items: TrackedItemData[] = [];
+    const categories: CategoryData[] = [];
+    for (const uuid of uuids) {
+        const saved = await documents.savedDowntime(uuid);
+        if (!saved)
+            throw new CommandError(
+                "INVALID",
+                localized("downtime-dnd5e.Compendium.Unreadable"),
+            );
+        const { item, category, modifiedTime } = saved;
+        let categoryId: Id | null = null;
+        if (category) {
+            const known = categories.find((c) => c.name === category.name);
+            categoryId = known?.id ?? randomId();
+            if (!known) categories.push({ id: categoryId, ...category });
+        }
+        items.push({
+            ...item,
+            categoryId,
+            // Players couldn't see what they just added.
+            hidden: item.hidden && run.user.isGM,
+            source: { uuid, modifiedTime },
+        });
+    }
+    const plan = planImport(
+        { items: withNewIds(items, randomId), categories },
+        await run.uow.items(store),
+        await run.uow.categories(store),
+        randomId,
+    );
+    if (plan.destCategories)
+        await run.uow.setCategories(store, plan.destCategories);
+    for (const item of plan.create) await run.uow.put(store, item);
+    return { eventIds: [], imported: plan.create.length };
 }
 
 // ── Moving methods ───────────────────────────────────────────────────────────

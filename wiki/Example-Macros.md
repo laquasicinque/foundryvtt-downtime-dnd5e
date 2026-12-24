@@ -90,4 +90,4 @@ const item = await downtime.createItem(actor, {
 });
 ```
 
-The easier way to make one is **Add item** on the sheet, which has ready-made starters.
+The easier way to make one is **Add item** on the sheet, or dragging one from the module's **Downtimes** compendium.

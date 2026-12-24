@@ -77,7 +77,6 @@ Every write goes to the active GM, who validates and applies it, so players can 
 | `setCategories(store, categories)` / `reorderItems(store, ids)` | GM | |
 | `transfer(source, itemIds, dest, mode, choices?)` | GM | See below. |
 | `importData(store, data)` | GM | See below. |
-| `createSampleDowntimes(actor)` | GM | Adds the sample downtimes to the actor and the world. Safe to run again. |
 
 Using a method through the sheet (rolls, dialogs, the chat card) is the sheet's job. `useMethod` only records a result.
 

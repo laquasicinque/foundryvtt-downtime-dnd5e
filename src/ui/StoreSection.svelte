@@ -1,8 +1,10 @@
 <script lang="ts">
     import { localize } from "../foundry/i18n";
     import { downloadExport, pickAndImport } from "../runtime/exchange";
+    import { dragEventDocument } from "../foundry/applications";
     import { createTrackedItem, dropTrackedItem } from "./actions";
-    import { allowDrop, readDrag, wantsCopy } from "./dnd";
+    import { dropSavedDowntime } from "./compendium";
+    import { allowDrop, isDraggingDocument, readDrag, wantsCopy } from "./dnd";
     import { itemAccess } from "./describe";
     import ItemRow from "./ItemRow.svelte";
     import type { StoreState } from "./StoreState.svelte";
@@ -23,6 +25,15 @@
     // Prefixed so no category id can equal the uncategorised group's key.
     const groupKey = (categoryId: string | null) =>
         categoryId === null ? "none" : `category:${categoryId}`;
+
+    /** A journal entry dropped anywhere in the section: a saved downtime to add. */
+    async function onEntryDrop(event: DragEvent) {
+        const data = dragEventDocument(event);
+        if (data?.type !== "JournalEntry") return;
+        event.preventDefault();
+        event.stopPropagation();
+        await dropSavedDowntime(store.ref, data.uuid);
+    }
 
     async function onGroupDrop(event: DragEvent, categoryId: string | null) {
         dropTarget = null;
@@ -67,7 +78,15 @@
     }
 </script>
 
-<section class="store-section">
+<section
+    class="store-section"
+    aria-label={title}
+    ondragover={(e) => {
+        // What's dragged can't be read until it's dropped.
+        if (isDraggingDocument(e)) e.preventDefault();
+    }}
+    ondrop={onEntryDrop}
+>
     <header>
         <h3>{title}</h3>
         {#if isGM}

@@ -12,7 +12,9 @@ A rewrite of the module. Requires Foundry v14 and dnd5e 6.0 or later.
 - Milestones with actions: complete, lock, announce, grant an item, apply an effect, add another tracked item, adjust another item, run a macro. Optional GM approval, and the GM can pick recipients from the contributors. Repeating milestones (a batch every N).
 - A full history per item, contributions breakdown, revert of the latest change (including what it caused), and an "Unreviewed changes" list for the GM.
 - One chat card per use, with the roll attached; approvals and reverts update it in place.
-- A step-by-step item editor with presets and starter activities; drag and drop to reorder, move methods between items, and move or copy (Ctrl/Cmd) items between characters and the world; import/export (V1 files too); a data repair tool.
+- Downtimes in compendiums: save them to a journal compendium and drag them onto a character or the world. The module comes with one, with common downtime activities.
+- A Downtimes tab in the sidebar (GM), to create, edit and organise downtimes in folders without giving them to a character first. The Journal tab doesn't list them.
+- A single-page item editor; drag and drop to reorder, move methods between items, and move or copy (Ctrl/Cmd) items between characters and the world; import/export (V1 files too); a data repair tool.
 
 **Changed**
 - Creating and editing tracked items, methods, milestones and categories is GM-only. The "GM only edit mode" setting is gone: players use methods but no longer edit.

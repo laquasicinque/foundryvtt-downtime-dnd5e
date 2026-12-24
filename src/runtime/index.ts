@@ -7,6 +7,8 @@ import { onHook } from "../foundry/hooks";
 import { setModuleApi } from "../foundry/modules";
 import { registerSettings } from "../settings";
 import { registerChatCards } from "../ui/chat";
+import { registerCompendiumUI } from "../ui/compendium";
+import { registerDowntimeSidebar } from "../ui/downtimeSidebar";
 import { registerSheetTabs } from "../ui/sheets";
 import { v3Api } from "./api";
 import { legacyApi } from "./legacyApi";
@@ -25,6 +27,8 @@ export function init() {
     registerQueries();
     registerChatCards();
     registerSheetTabs();
+    registerCompendiumUI();
+    registerDowntimeSidebar();
 
     // The world journal is managed through the module only.
     onHook("renderJournalDirectory", (_app, html) => {

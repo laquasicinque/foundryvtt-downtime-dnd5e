@@ -51,7 +51,33 @@ A copy always starts fresh: no progress, no history.
 - **Export / Import**: save the list to a file, or add items from a file (this version's files and older ones).
 - **Unreviewed changes**: everything players have done that you haven't marked as reviewed yet, across every character and the world, plus rewards waiting for approval.
 - **Data repair**: problems found reading stored data, with fixes, and **Restore from V1** to convert a character's or the world's original data again.
-- **Add sample downtimes**: examples of every feature, on this character and the world. Safe to run twice.
+
+# Compendiums
+
+Downtimes can be kept in any journal compendium, to reuse them on other characters and in other worlds.
+
+- **Save** (GM): drag an item onto the compendium's window, or choose **Save to compendium** from its ⋮ menu. The compendium has to be unlocked. Its setup is saved, not its progress or history. If it refers to other downtimes, you're asked whether to save those too.
+- **Add**: drag the entry from the compendium onto the **Downtime** tab, in the character's list or the world's (GM). This always adds a new copy, in the category it was saved with.
+- **Look**: open the entry to see its setup. It can't be edited in the compendium.
+- **Change** (GM): drag the entry from the compendium to the **Downtimes** tab of the sidebar and edit it there. Drag it back to a compendium to keep it there. Characters that already have it aren't changed.
+
+The module comes with a **Downtimes** compendium of common activities: training, languages, crafting, research, work, carousing, reputation and rest.
+
+**Players** can add downtimes to characters they own from any compendium they can open but not edit, without asking; a GM has to be online. To let them, give players **Observer** in the compendium's ownership settings (the module's own compendium starts hidden from them).
+
+Each entry is an ordinary journal entry, with the description on its first page and a page for each method, so the text stays readable without the module. Don't edit it as a journal: the module reads its own data, not the text.
+
+If something saved uses an item, effect, macro or character of this world, that part won't work in another world. Keep what it uses in compendiums too.
+
+## The Downtimes tab
+
+GMs have a **Downtimes** tab in Foundry's sidebar, after the Journal tab, for downtimes kept in this world. It works as Foundry's other tabs do: search, folders, sorting by dragging, and a right-click menu to duplicate, export or delete.
+
+- **Create Downtime** opens the editor for a new one.
+- Drag a downtime there from a compendium, a character or the world's list to keep a copy.
+- Drag one from there onto a **Downtime** tab to add it, or onto a compendium to save it.
+
+They're journal entries, but the Journal tab doesn't list them for GMs. Drop a downtime on the Journal tab, and you're asked whether to import it to the Downtimes tab. Without the module, they're listed in the Journal tab again.
 
 # Creating and editing items
 
@@ -68,7 +94,6 @@ The editor is a single page. The top has what every item needs:
   Switching between these keeps your methods and any milestones you set up yourself.
 
   **Limit progress** adds a **minimum** and **maximum** progress can't go past. Without them, progress stays between 0 and the goal (a count or repeating item has no top). A minimum below 0 lets progress go negative (a reputation); a blank maximum lets a goal run past where it's done. **Remove limits** puts them back.
-- **Start from an example** (new items only): fills the form in from a ready-made activity (train with a tool, learn a language, craft, research, work a job, carousing, reputation, recuperate). Nothing is saved until you click Create.
 
 Everything else is in sections you open when you want them. Each section's header shows whether it's in use (a count or summary) or says **Not used** with **+ Add**:
 

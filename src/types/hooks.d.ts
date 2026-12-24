@@ -18,6 +18,9 @@ declare namespace Downtime {
             message: import("../foundry/chat").ChatMessage,
             html: HTMLElement,
         ) => void;
+        /** A compendium's window (every kind of it, on every render). */
+        renderCompendium: (app: unknown, element: HTMLElement) => void;
+        renderCompendiumDirectory: (app: unknown, element: HTMLElement) => void;
         closeActorSheetV2: (sheet: object) => void;
         /** Another user connected or disconnected. */
         userConnected: (user: unknown, connected: boolean) => void;

@@ -1,0 +1,246 @@
+{
+    "_id": "FopRzEu195EybF2n",
+    "name": "Build a reputation",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "FopRzEu195EybF2n",
+                "item": {
+                    "img": "icons/sundries/flags/banner-flag-white.webp",
+                    "description": "<p>Standing with a faction or town, from enemy to ally. Rename it to the faction.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": 10,
+                        "min": -10,
+                        "max": 10
+                    },
+                    "requirements": [],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [
+                        {
+                            "id": "r0rG7SY3BC9EMpQG",
+                            "label": "Trusted",
+                            "at": 5,
+                            "match": "CROSS",
+                            "maxTimes": 1,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "4Nf4WX3zCFo11BJa",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        },
+                        {
+                            "id": "7yVgJX1N2ToL3ntg",
+                            "label": "Ally",
+                            "at": 10,
+                            "match": "CROSS",
+                            "maxTimes": 1,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "lzhFj91cPBuiQRah",
+                                    "kind": "COMPLETE"
+                                },
+                                {
+                                    "id": "EAh6Z9lXcX3wlwTq",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        },
+                        {
+                            "id": "AuF7ogWOMIBFTBnA",
+                            "label": "Enemy",
+                            "at": -10,
+                            "match": "EXACT",
+                            "maxTimes": null,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "P5CcEsU79fM1XzQF",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        }
+                    ],
+                    "name": "Build a reputation"
+                },
+                "methodIds": [
+                    "0fQKOSfddECf1NXX",
+                    "0M9Y5jbEoJPyE6pT",
+                    "kT4Kj0G1h51CqVNg"
+                ],
+                "category": {
+                    "name": "Social",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "wiSDAGNs7E89LsGI",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>Standing with a faction or town, from enemy to ally. Rename it to the faction.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "CHnxtL6fDCBcYvRE",
+            "name": "Do them a favour",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "0fQKOSfddECf1NXX",
+                        "name": "Do them a favour",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "FIXED",
+                        "effect": {
+                            "delta": {
+                                "kind": "STATIC",
+                                "value": 1
+                            }
+                        },
+                        "countsAs": "SUCCESS"
+                    }
+                }
+            }
+        },
+        {
+            "_id": "3DyWZQli5QHFq5re",
+            "name": "Cross them",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 300,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "0M9Y5jbEoJPyE6pT",
+                        "name": "Cross them",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "FIXED",
+                        "effect": {
+                            "delta": {
+                                "kind": "STATIC",
+                                "value": -1
+                            }
+                        },
+                        "countsAs": "FAILURE"
+                    }
+                }
+            }
+        },
+        {
+            "_id": "cDkYSaompsKvDlvF",
+            "name": "Make your case",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 400,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "kT4Kj0G1h51CqVNg",
+                        "name": "Make your case",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "SKILL",
+                        "skill": "per",
+                        "dc": 15,
+                        "results": {
+                            "bands": [
+                                {
+                                    "id": "FUdr202iq2LfXizh",
+                                    "label": "Impressed",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 0
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 2
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "ONPqbxpZ8uAgAK1W",
+                                    "label": "Offended",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": -5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": -1
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                },
+                                {
+                                    "id": "XKIrXgb7y50G2njW",
+                                    "label": "",
+                                    "when": [],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 0
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

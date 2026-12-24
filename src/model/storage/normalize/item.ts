@@ -1,6 +1,7 @@
 import type {
     ApprovalPolicy,
     CategoryData,
+    ItemSource,
     ProgressConfig,
     QuarantinedRecord,
     TrackedItemData,
@@ -31,7 +32,7 @@ import { InvalidRecord } from "./InvalidRecord";
 import { parseMethod, parseRequirement } from "./methods";
 import { parseMilestone, type TemplateParser } from "./milestones";
 import { localized } from "../../../lib/text";
-import { isRecord } from "../../../lib/values";
+import { finiteOrNull, isRecord } from "../../../lib/values";
 import type { LocalizedText, Translate } from "../../../types/i18n";
 
 export interface ParseResult<T> {
@@ -98,6 +99,13 @@ function parseExistingQuarantine(
             },
         ];
     });
+}
+
+/** Only a record of where the item came from: left out if it can't be read. */
+function parseSource(raw: unknown): ItemSource | null {
+    if (!isRecord(raw) || typeof raw.uuid !== "string" || !raw.uuid)
+        return null;
+    return { uuid: raw.uuid, modifiedTime: finiteOrNull(raw.modifiedTime) };
 }
 
 /** Body shared by items and templates: everything except id/history/schema. */
@@ -266,6 +274,8 @@ export function parseTrackedItem(
         };
         const { cause } = parseActionCause(raw.createdBy, "createdBy", ctx);
         if (cause) value.createdBy = cause;
+        const source = parseSource(raw.source);
+        if (source) value.source = source;
         if (renumbered) renumberedItems.add(value);
         return { value, issues: ctx.issues, raw };
     } catch (error) {

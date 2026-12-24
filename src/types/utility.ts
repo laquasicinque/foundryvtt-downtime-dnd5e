@@ -11,3 +11,5 @@ type _DeepPartial<T> = T extends object
               [K in keyof T]?: _DeepPartial<T[K]>;
           }
     : T;
+
+export type PredicateOf<T> = (item: T) => boolean;

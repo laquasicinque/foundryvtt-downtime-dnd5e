@@ -190,6 +190,17 @@ export interface ImportItemsCommand {
     categories: unknown[];
 }
 
+/**
+ * Add downtimes saved in a compendium, by the uuids of their journal
+ * entries. The GM reads the entries itself. Players may do this for actors
+ * they own, from compendiums they can open but not edit.
+ */
+export interface AddFromCompendiumCommand {
+    type: "ADD_FROM_COMPENDIUM";
+    store: StoreRef;
+    uuids: string[];
+}
+
 /** GM: move or copy items from `store` to `dest`. The GM re-plans from current data. */
 export interface TransferCommand {
     type: "TRANSFER";
@@ -228,5 +239,6 @@ export type Command = CommandMeta &
         | SetCategoriesCommand
         | MoveMethodCommand
         | ImportItemsCommand
+        | AddFromCompendiumCommand
         | TransferCommand
     );

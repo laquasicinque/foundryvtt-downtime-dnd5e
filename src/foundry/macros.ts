@@ -1,4 +1,4 @@
-/** Macros: lookups, creation and execution, and what code outside the compat layer can read from one. */
+/** Macros: lookups and execution, and what code outside the compat layer can read from one. */
 import { CONSTANTS } from "../constants";
 
 type MacroDocument = Foundry.latest.Macro;
@@ -31,105 +31,9 @@ export async function findMacro(
     uuid: string | null,
     name: string | null = null,
 ): Promise<Macro | null> {
-    const doc = uuid ? await fromUuid(uuid) : null;
-    const byUuid =
-        doc?.documentName === "Macro" ? asMacro(doc as MacroDocument) : null;
+    const doc = uuid ? await fromUuid<MacroDocument>(uuid) : null;
+    const byUuid = doc?.documentName === "Macro" ? asMacro(doc) : null;
     return byUuid ?? (name ? macroByName(name) : null);
-}
-
-/**
- * Flag (in the module's scope) marking a document the module made for its
- * samples: which one it is.
- */
-export const SAMPLE_FLAG = "sample";
-
-export interface ScriptMacroOptions {
-    /** Marked to run for players' changes to actors' items (see `allowsActorItems`). */
-    allowFromActorItems?: boolean;
-    /**
-     * Players' default ownership (Foundry's default: none). A user runs a
-     * macro on their own client only with at least limited ownership.
-     */
-    defaultOwnership?: "LIMITED" | "OBSERVER";
-}
-
-/** Create a world script macro; resolves to its uuid. `sample`: see `SAMPLE_FLAG`. */
-export async function createScriptMacro(
-    data: {
-        name: string;
-        img: string;
-        command: string;
-    },
-    options: ScriptMacroOptions & { sample?: string } = {},
-): Promise<string | null> {
-    const flags = {
-        ...(options.allowFromActorItems && { [ALLOW_FROM_ACTOR_ITEMS]: true }),
-        ...(options.sample && { [SAMPLE_FLAG]: options.sample }),
-    };
-    const created = await foundry.documents.Macro.create({
-        ...data,
-        type: "script",
-        ...(options.defaultOwnership && {
-            ownership: {
-                default:
-                    CONST.DOCUMENT_OWNERSHIP_LEVELS[options.defaultOwnership],
-            },
-        }),
-        ...(Object.keys(flags).length > 0 && {
-            flags: { [CONSTANTS.MODULE_ID]: flags },
-        }),
-    });
-    return created?.uuid ?? null;
-}
-
-/**
- * The world macro the module made as its sample `key`: the one marked so
- * (`SAMPLE_FLAG`), else (made before samples were marked) the one named
- * `name` whose script is `command`. null if there's none: a macro that's
- * only named so is someone else's.
- */
-export function sampleMacro(
-    key: string,
-    name: string,
-    command: string,
-): Macro | null {
-    const marked = game.macros.find(
-        (macro) => macro.flags?.[CONSTANTS.MODULE_ID]?.[SAMPLE_FLAG] === key,
-    );
-    if (marked) return asMacro(marked);
-    const named = game.macros.getName(name);
-    // Foundry stores the script trimmed.
-    return named && named.command === command.trim() ? asMacro(named) : null;
-}
-
-/**
- * Bring a sample macro the module made (`sampleMacro`) up to how samples
- * are made now: marked as sample `key`, players' default ownership at
- * least `defaultOwnership`, and allowed for actors' items if asked and
- * only if it's trusted (`isTrustedMacro`).
- */
-export async function upgradeSampleMacro(
-    macro: Macro,
-    key: string,
-    options: ScriptMacroOptions,
-): Promise<void> {
-    const doc = macroDocument(macro);
-    const flags = doc.flags?.[CONSTANTS.MODULE_ID];
-    const scope = `flags.${CONSTANTS.MODULE_ID}`;
-    const update: Record<string, unknown> = {};
-    if (flags?.[SAMPLE_FLAG] !== key) update[`${scope}.${SAMPLE_FLAG}`] = key;
-    if (options.defaultOwnership) {
-        const level = CONST.DOCUMENT_OWNERSHIP_LEVELS[options.defaultOwnership];
-        if ((doc.ownership.default ?? 0) < level)
-            update["ownership.default"] = level;
-    }
-    if (
-        options.allowFromActorItems &&
-        flags?.[ALLOW_FROM_ACTOR_ITEMS] !== true &&
-        isTrustedMacro(macro)
-    )
-        update[`${scope}.${ALLOW_FROM_ACTOR_ITEMS}`] = true;
-    if (Object.keys(update).length > 0) await doc.update(update);
 }
 
 /**

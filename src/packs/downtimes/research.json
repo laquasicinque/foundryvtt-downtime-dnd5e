@@ -1,0 +1,168 @@
+{
+    "_id": "CPEQZNBMUw7PGQIe",
+    "name": "Research",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "CPEQZNBMUw7PGQIe",
+                "item": {
+                    "img": "icons/sundries/scrolls/scroll-bound-sealed-brown.webp",
+                    "description": "<p>Dig through libraries and archives for an answer.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": 10,
+                        "min": 0,
+                        "max": 10
+                    },
+                    "requirements": [],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [
+                        {
+                            "id": "PjIqRAVSUscm54gt",
+                            "label": "Answer found",
+                            "at": 10,
+                            "match": "CROSS",
+                            "maxTimes": 1,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "GaDqj7QGiCFf7CFA",
+                                    "kind": "COMPLETE"
+                                },
+                                {
+                                    "id": "x9IwuUVKUZJFGJgF",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        }
+                    ],
+                    "name": "Research"
+                },
+                "methodIds": [
+                    "WE3zu9RokMfVAVHK"
+                ],
+                "category": {
+                    "name": "Study",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "GdrmS1gndEaX7iZi",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>Dig through libraries and archives for an answer.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "d5fQFHkULkvozRTi",
+            "name": "Search",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "WE3zu9RokMfVAVHK",
+                        "name": "Search",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "SKILL",
+                        "skill": "inv",
+                        "dc": 15,
+                        "results": {
+                            "bands": [
+                                {
+                                    "id": "Ad4iacCGDJzZCrqV",
+                                    "label": "Breakthrough",
+                                    "when": [
+                                        {
+                                            "on": "NATURAL",
+                                            "op": "eq",
+                                            "value": 20
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 3
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "DsNGXiZfy2AjnpLh",
+                                    "label": "Strong lead",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 2
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "7yme4HwmF4C0y6lD",
+                                    "label": "",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 0
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 1
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "z2Wjc5PUN31w2N7a",
+                                    "label": "",
+                                    "when": [],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 0
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

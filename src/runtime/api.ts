@@ -404,11 +404,6 @@ export const v3Api = {
 
     /** Low-level: send a raw command. */
     dispatch,
-    /** GM: add sample downtimes covering each feature to an actor and the world (idempotent). */
-    async createSampleDowntimes(actor: StoreResolvable) {
-        const { createSampleDowntimes } = await import("./samples");
-        return createSampleDowntimes(actor);
-    },
     /** GM: re-run the (idempotent) V1 → V3 migration. */
     migrate: runMigration,
     /** Activity roll adapters: register(adapter), unregister(type), get(type). */

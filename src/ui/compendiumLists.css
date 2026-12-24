@@ -1,0 +1,23 @@
+/* Saved downtimes in the sidebar and compendium windows. */
+.downtime-dnd5e-entry {
+    align-items: center;
+    gap: 0.5rem;
+}
+.downtime-dnd5e-entry > .thumbnail {
+    flex: 0 0 2rem;
+    width: 2rem;
+    height: 2rem;
+    object-fit: cover;
+    border: 1px solid var(--color-border-light-2, #999);
+    border-radius: 4px;
+}
+.downtime-dnd5e-entry > .downtime-dnd5e-entry-label {
+    flex: 0 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding-right: 0.5rem;
+    font-size: 0.75rem;
+    white-space: nowrap;
+    opacity: 0.75;
+}

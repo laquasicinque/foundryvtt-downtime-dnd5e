@@ -711,6 +711,9 @@ export function syncCompletionMilestones(
     };
 }
 
+export const DEFAULT_ITEM_IMG = "icons/svg/book.svg";
+export const DEFAULT_ITEM_NAME: I18nKey = "downtime-dnd5e.Item.DefaultName";
+
 /** An item field an editor saves: all but identity, history and quarantine. */
 export type EditableField = keyof ItemChanges;
 

@@ -38,6 +38,15 @@ export interface TrackedItemData {
 
     /** ADD_TRACKED_ITEM: the action that added it, checked by a revert. Absent in older data. */
     createdBy?: ActionCause;
+    /** Added from a compendium: where from. Only recorded for now, to update from it later. */
+    source?: ItemSource;
+}
+
+export interface ItemSource {
+    /** The journal entry. */
+    uuid: string;
+    /** When the entry was last modified, as of adding the item (ms epoch). */
+    modifiedTime: number | null;
 }
 
 export interface ProgressConfig {

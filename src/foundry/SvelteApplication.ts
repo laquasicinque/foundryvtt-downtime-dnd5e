@@ -13,16 +13,33 @@ export type Configuration<T = {}> = Foundry.latest.ApplicationConfiguration & {
     svelte: { component: Component<any> };
 } & T;
 
+export interface MountedComponent {
+    unmount(): void;
+}
+
+/** Mount a component into the content of a window whose frame was just rendered. */
+export function mountInFrame(
+    app: { readonly hasFrame: boolean },
+    frame: HTMLElement,
+    component: Component<any>,
+    props: object,
+): MountedComponent | null {
+    const target = app.hasFrame
+        ? frame.querySelector(".window-content")
+        : frame;
+    if (!target) return null;
+    const mounted = mount(component, { target, props });
+    return { unmount: () => void unmount(mounted) };
+}
+
 export class SvelteApplication<T = {}> extends ApplicationV2<Configuration<T>> {
-    #component: Record<string, unknown> | null = null;
+    #component: MountedComponent | null = null;
 
     override async close(
         options: Foundry.latest.ApplicationClosingOptions = {},
     ): Promise<this> {
-        if (this.#component) {
-            void unmount(this.#component);
-            this.#component = null;
-        }
+        this.#component?.unmount();
+        this.#component = null;
         return super.close({ ...options, animate: false });
     }
 
@@ -40,14 +57,12 @@ export class SvelteApplication<T = {}> extends ApplicationV2<Configuration<T>> {
     override async _renderFrame(options: RenderOptions): Promise<HTMLElement> {
         const context = await this._prepareContext(options);
         const frame = await super._renderFrame(options);
-        const target = this.hasFrame
-            ? frame.querySelector(".window-content")
-            : frame;
-        if (!target) return frame;
-        this.#component = mount(this.options.svelte.component, {
-            target,
-            props: { ...context, sheet: this },
-        });
+        this.#component = mountInFrame(
+            this,
+            frame,
+            this.options.svelte.component,
+            { ...context, sheet: this },
+        );
         return frame;
     }
 }

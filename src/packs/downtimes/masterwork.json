@@ -1,0 +1,188 @@
+{
+    "_id": "EEFyU1CDusJGBHZH",
+    "name": "Craft a masterwork",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "EEFyU1CDusJGBHZH",
+                "item": {
+                    "img": "icons/tools/hand/hammer-and-nail.webp",
+                    "description": "<p>An example of downtimes that depend on each other: this one can only be worked on once \"Train with a tool\" is finished. Add both together, so they stay linked.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": 40,
+                        "min": 0,
+                        "max": 40
+                    },
+                    "requirements": [
+                        {
+                            "id": "1IbYCnzFt0HT7ZAt",
+                            "whenUnmet": "DISABLE_WITH_HINT",
+                            "hint": "Finish \"Train with a tool\" first",
+                            "test": {
+                                "kind": "MILESTONE",
+                                "ref": {
+                                    "kind": "ITEM",
+                                    "id": "TAJjbMSohuEMi8LX"
+                                },
+                                "milestoneId": "4GfIPk1ESLINVDA8",
+                                "reached": true
+                            }
+                        }
+                    ],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [
+                        {
+                            "id": "Px2qDJVmc3eaD26p",
+                            "label": "Finished",
+                            "at": 40,
+                            "match": "CROSS",
+                            "maxTimes": 1,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "unBD1wyGSRciEHCu",
+                                    "kind": "COMPLETE"
+                                },
+                                {
+                                    "id": "eVsvEEmGVfbABvBy",
+                                    "kind": "LOCK"
+                                },
+                                {
+                                    "id": "j19BbBB2By049BNB",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        }
+                    ],
+                    "name": "Craft a masterwork"
+                },
+                "methodIds": [
+                    "RPXBFG9voYgqrotP"
+                ],
+                "category": {
+                    "name": "Crafting",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "9U37ux13LObqWBUP",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>An example of downtimes that depend on each other: this one can only be worked on once \"Train with a tool\" is finished. Add both together, so they stay linked.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "p24mLwukBvYIyObq",
+            "name": "Work on it",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "RPXBFG9voYgqrotP",
+                        "name": "Work on it",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "TOOL",
+                        "tool": "smith",
+                        "fallback": null,
+                        "dc": 12,
+                        "results": {
+                            "bands": [
+                                {
+                                    "id": "pICypqmhP8lZmRr8",
+                                    "label": "Fine work",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 3
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "sJuQoTNEnijyTFAt",
+                                    "label": "",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 0
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 2
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "Fa4MzgIdRg5D2IJS",
+                                    "label": "Wasted materials",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": -5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": -1
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                },
+                                {
+                                    "id": "5BvON9KNCutJZzfq",
+                                    "label": "",
+                                    "when": [],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 1
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

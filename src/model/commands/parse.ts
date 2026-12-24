@@ -323,6 +323,11 @@ function parseBody(raw: Raw): Command {
                 items: raw.items,
                 categories: raw.categories,
             };
+        case "ADD_FROM_COMPENDIUM": {
+            const uuids = strArray(raw, "uuids");
+            if (uuids.length === 0) invalid("uuids must not be empty");
+            return { type: raw.type, ...base, uuids };
+        }
         case "TRANSFER":
             if (raw.mode !== "MOVE" && raw.mode !== "COPY")
                 invalid("mode must be MOVE or COPY");

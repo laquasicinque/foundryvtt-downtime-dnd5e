@@ -66,6 +66,19 @@
             "path": "languages/pt-BR.json"
         }
     ],
+    "packs": [
+        {
+            "name": "downtimes",
+            "label": "Downtimes",
+            "path": "packs/downtimes",
+            "type": "JournalEntry",
+            "system": "dnd5e",
+            "ownership": {
+                "PLAYER": "NONE",
+                "ASSISTANT": "OWNER"
+            }
+        }
+    ],
     "esmodules": ["module.js"],
     "styles": ["module.css"],
     "compatibility": {

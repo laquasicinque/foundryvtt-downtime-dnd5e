@@ -15,6 +15,7 @@
         setLocked,
         useMethod,
     } from "./actions";
+    import { saveItemToCompendium } from "./compendium";
     import {
         allowDrop,
         isDragging,
@@ -220,6 +221,11 @@
             ),
             entry(localize("downtime-dnd5e.ItemRow.Duplicate"), "fa-copy", () =>
                 duplicateTrackedItem(item),
+            ),
+            entry(
+                localize("downtime-dnd5e.Compendium.Save"),
+                "fa-book-atlas",
+                () => saveItemToCompendium(item),
             ),
             entry(localize("COMMON.Delete"), "fa-trash", () =>
                 deleteTrackedItem(item),

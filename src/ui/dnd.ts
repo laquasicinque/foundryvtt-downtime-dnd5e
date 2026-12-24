@@ -38,6 +38,10 @@ export function isDragging(
     return event.dataTransfer?.types.includes(mime(kind)) ?? false;
 }
 
+/** Whether the drag may carry a Foundry document (usable during dragover). */
+export const isDraggingDocument = (event: DragEvent): boolean =>
+    event.dataTransfer?.types.includes("text/plain") ?? false;
+
 export function readDrag<K extends DragPayload["kind"]>(
     event: DragEvent,
     kind: K,

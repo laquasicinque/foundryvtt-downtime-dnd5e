@@ -10,13 +10,17 @@ const { DialogV2 } = foundry.applications.api;
 
 type DialogFormButton = { form?: HTMLFormElement | null };
 
-/** Pick one option. Resolves immediately with the only option; null if cancelled. */
+/**
+ * Pick one option; null if cancelled. Resolves immediately with the only
+ * option, unless `always` asks even then.
+ */
 export async function pickOne<T>(
     title: string,
     options: readonly { label: string; value: T }[],
+    { always = false } = {},
 ): Promise<T | null> {
     if (options.length === 0) return null;
-    if (options.length === 1) return options[0]!.value;
+    if (options.length === 1 && !always) return options[0]!.value;
     const content = options
         .map(
             (option, index) =>

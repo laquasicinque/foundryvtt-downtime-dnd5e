@@ -47,7 +47,8 @@ This project was created as a continuation of the crash project [Crash's Trackin
 - **Requirements**: hide or disable an item or method unless the character has a skill, a tool proficiency, an item, a score, or progress elsewhere.
 - **History** of every change with who made it, a contributions breakdown, reverting the latest change (undoing what it caused), and a GM review list.
 - **Chat cards** for each use, with the roll attached and live updates for approvals and reverts.
-- **Starters** for common downtime activities, drag and drop to reorder, move or copy between characters and the world, import/export, and a data repair tool.
+- **Compendiums**: save downtimes to a journal compendium and drag them back onto any character or the world. One comes with the module, with common downtime activities to start from.
+- Drag and drop to reorder, move or copy between characters and the world, import/export, and a data repair tool.
 
 Existing data from earlier versions is converted automatically the first time a GM logs in; the old data is kept untouched as a backup.
 
