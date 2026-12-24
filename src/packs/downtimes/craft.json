@@ -1,0 +1,173 @@
+{
+    "_id": "L2xSP73oJ2vOCO7C",
+    "name": "Craft an item",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "L2xSP73oJ2vOCO7C",
+                "item": {
+                    "img": "icons/tools/hand/hammer-and-nail.webp",
+                    "description": "<p>Work towards a finished item. Set the target to the work it takes, and drop the finished item on the milestone's grant action.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": 20,
+                        "min": 0,
+                        "max": 20
+                    },
+                    "requirements": [],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [
+                        {
+                            "id": "oSRc5MQnDlFwXCYc",
+                            "label": "Finished",
+                            "at": 20,
+                            "match": "CROSS",
+                            "maxTimes": 1,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "h5XJglgcyCfWQGuD",
+                                    "kind": "COMPLETE"
+                                },
+                                {
+                                    "id": "PZfv5FOS3aLdeew9",
+                                    "kind": "LOCK"
+                                },
+                                {
+                                    "id": "cfTcUbQruN7DFRdI",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        }
+                    ],
+                    "name": "Craft an item"
+                },
+                "methodIds": [
+                    "bMCE2kwTn6vZLWe8"
+                ],
+                "category": {
+                    "name": "Crafting",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "whZJksV51PmxuTUt",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>Work towards a finished item. Set the target to the work it takes, and drop the finished item on the milestone's grant action.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "pSMX5TosSwjjYCH6",
+            "name": "Work on it",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "bMCE2kwTn6vZLWe8",
+                        "name": "Work on it",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "TOOL",
+                        "tool": "smith",
+                        "fallback": null,
+                        "dc": 12,
+                        "results": {
+                            "bands": [
+                                {
+                                    "id": "YyXXNQl4afh17B2G",
+                                    "label": "Fine work",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 3
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "VCtUyBhzQuMpWXYU",
+                                    "label": "",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 0
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 2
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "qbYvOAFeErQjFUPE",
+                                    "label": "Wasted materials",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": -5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": -1
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                },
+                                {
+                                    "id": "0GdNuGIBaG1F7nJO",
+                                    "label": "",
+                                    "when": [],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 1
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

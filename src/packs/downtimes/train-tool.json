@@ -1,0 +1,190 @@
+{
+    "_id": "TAJjbMSohuEMi8LX",
+    "name": "Train with a tool",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "TAJjbMSohuEMi8LX",
+                "item": {
+                    "img": "icons/tools/smithing/hammer-sledge-steel-grey.webp",
+                    "description": "<p>Practice with a tool until you're proficient. Pick the tool on the method; each session of practice counts once.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": 10,
+                        "min": 0,
+                        "max": 10
+                    },
+                    "requirements": [],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [
+                        {
+                            "id": "4GfIPk1ESLINVDA8",
+                            "label": "Proficient",
+                            "at": 10,
+                            "match": "CROSS",
+                            "maxTimes": 1,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "TgUFjXL3Pfh54BJv",
+                                    "kind": "COMPLETE"
+                                },
+                                {
+                                    "id": "601SmjU7aM9IRoZj",
+                                    "kind": "LOCK"
+                                },
+                                {
+                                    "id": "xEgqyhVjfAhEfynH",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        }
+                    ],
+                    "name": "Train with a tool"
+                },
+                "methodIds": [
+                    "FU6eipydZHJI1HhR",
+                    "AXauB8gppFIlQ93z"
+                ],
+                "category": {
+                    "name": "Training",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "2ERLR4nESmZPyNZZ",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>Practice with a tool until you're proficient. Pick the tool on the method; each session of practice counts once.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "X17JcwGMGZ1x1Evz",
+            "name": "Practise",
+            "type": "text",
+            "text": {
+                "content": "<p>A session with the tool. Without it, raw talent will have to do.</p>",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "FU6eipydZHJI1HhR",
+                        "name": "Practise",
+                        "description": "A session with the tool. Without it, raw talent will have to do.",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "TOOL",
+                        "tool": "smith",
+                        "fallback": {
+                            "kind": "ABILITY",
+                            "ability": "int"
+                        },
+                        "dc": 10,
+                        "results": {
+                            "bands": [
+                                {
+                                    "id": "zizDtpgkHoxavbeF",
+                                    "label": "Good session",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 5
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 2
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "I4w3PaPzI4RVWs39",
+                                    "label": "",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 0
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 1
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "JuQdTBpEdU9hSeAT",
+                                    "label": "",
+                                    "when": [],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 0
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "_id": "BBBIjHm44993GEUy",
+            "name": "Study with a teacher",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 300,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "AXauB8gppFIlQ93z",
+                        "name": "Study with a teacher",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "FIXED",
+                        "effect": {
+                            "delta": {
+                                "kind": "STATIC",
+                                "value": 1
+                            }
+                        },
+                        "countsAs": "SUCCESS"
+                    }
+                }
+            }
+        }
+    ]
+}

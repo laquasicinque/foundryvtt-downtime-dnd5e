@@ -1,0 +1,168 @@
+{
+    "_id": "W3c3yj9nHhbhzDBM",
+    "name": "Learn a language",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "W3c3yj9nHhbhzDBM",
+                "item": {
+                    "img": "icons/sundries/books/book-open-brown.webp",
+                    "description": "<p>Study a language with a tutor or a text. Rename this to the language being learned.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": 10,
+                        "min": 0,
+                        "max": 10
+                    },
+                    "requirements": [],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [
+                        {
+                            "id": "CK0WSoKA3YOmEBuy",
+                            "label": "Fluent",
+                            "at": 10,
+                            "match": "CROSS",
+                            "maxTimes": 1,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "I9yU94sGkWGFQHKV",
+                                    "kind": "COMPLETE"
+                                },
+                                {
+                                    "id": "l9PNkxrFMmXBdSX5",
+                                    "kind": "LOCK"
+                                },
+                                {
+                                    "id": "NcqILycHQ9XXEddT",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        }
+                    ],
+                    "name": "Learn a language"
+                },
+                "methodIds": [
+                    "Y2BxS5tE7HpbjOVy",
+                    "j4UCH8UC5x2cfGq4"
+                ],
+                "category": {
+                    "name": "Training",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "BLrMmoEGy7jSkOWJ",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>Study a language with a tutor or a text. Rename this to the language being learned.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "oNcCFFAaD3TXt0Hn",
+            "name": "Lessons",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "Y2BxS5tE7HpbjOVy",
+                        "name": "Lessons",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "FIXED",
+                        "effect": {
+                            "delta": {
+                                "kind": "STATIC",
+                                "value": 1
+                            }
+                        },
+                        "countsAs": "SUCCESS"
+                    }
+                }
+            }
+        },
+        {
+            "_id": "sGPaeTcQ9EcN9EX3",
+            "name": "Immersion",
+            "type": "text",
+            "text": {
+                "content": "<p>Time spent among native speakers.</p>",
+                "format": 1
+            },
+            "sort": 300,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "j4UCH8UC5x2cfGq4",
+                        "name": "Immersion",
+                        "description": "Time spent among native speakers.",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "SKILL",
+                        "skill": "ins",
+                        "dc": 12,
+                        "results": {
+                            "bands": [
+                                {
+                                    "id": "oo2Kirnqjw8F7PD7",
+                                    "label": "",
+                                    "when": [
+                                        {
+                                            "on": "MARGIN",
+                                            "op": "gte",
+                                            "value": 0
+                                        }
+                                    ],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 2
+                                        }
+                                    },
+                                    "countsAs": "SUCCESS"
+                                },
+                                {
+                                    "id": "vFB8yjdYDcv4Q5c6",
+                                    "label": "Lost in translation",
+                                    "when": [],
+                                    "effect": {
+                                        "delta": {
+                                            "kind": "STATIC",
+                                            "value": 0
+                                        }
+                                    },
+                                    "countsAs": "FAILURE"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

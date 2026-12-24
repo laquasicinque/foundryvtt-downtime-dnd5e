@@ -1,0 +1,107 @@
+{
+    "_id": "CGNGUCUAgVBpUpCp",
+    "name": "Recuperate",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "CGNGUCUAgVBpUpCp",
+                "item": {
+                    "img": "icons/svg/regen.svg",
+                    "description": "<p>Rest to recover from a lingering injury or illness. Remove the effect by hand when it completes.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": 3,
+                        "min": 0,
+                        "max": 3
+                    },
+                    "requirements": [],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [
+                        {
+                            "id": "XBIFUpRXObFLXIvW",
+                            "label": "Recovered",
+                            "at": 3,
+                            "match": "CROSS",
+                            "maxTimes": 1,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "TY2I3qNmxF9CqA06",
+                                    "kind": "COMPLETE"
+                                },
+                                {
+                                    "id": "gBWf8Z3KGqpTe9JG",
+                                    "kind": "LOCK"
+                                },
+                                {
+                                    "id": "UEY7AcJkISGFRAOi",
+                                    "kind": "ANNOUNCE",
+                                    "message": null,
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        }
+                    ],
+                    "name": "Recuperate"
+                },
+                "methodIds": [
+                    "x7ev2oAMGN6ZLIOW"
+                ],
+                "category": {
+                    "name": "Rest",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "d5uUWJi5OLRYc7k1",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>Rest to recover from a lingering injury or illness. Remove the effect by hand when it completes.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "NbxUcUKkSpfr0Npc",
+            "name": "A day of rest",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "x7ev2oAMGN6ZLIOW",
+                        "name": "A day of rest",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "FIXED",
+                        "effect": {
+                            "delta": {
+                                "kind": "STATIC",
+                                "value": 1
+                            }
+                        },
+                        "countsAs": "SUCCESS"
+                    }
+                }
+            }
+        }
+    ]
+}

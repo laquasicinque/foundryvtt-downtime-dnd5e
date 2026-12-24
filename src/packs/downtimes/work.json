@@ -1,0 +1,125 @@
+{
+    "_id": "ZIw0dhjSEzep4rKH",
+    "name": "Work a job",
+    "flags": {
+        "core": {
+            "sheetClass": "downtime-dnd5e.DowntimeSheet"
+        },
+        "downtime-dnd5e": {
+            "compendiumItem": {
+                "schemaVersion": 3,
+                "id": "ZIw0dhjSEzep4rKH",
+                "item": {
+                    "img": "icons/commodities/currency/coins-plain-stack-gold.webp",
+                    "description": "<p>Steady work. Every 5 days is a paid week; give the wages out by hand or add a grant to the milestone.</p>",
+                    "categoryId": null,
+                    "hidden": false,
+                    "preset": null,
+                    "progress": {
+                        "target": null,
+                        "min": 0,
+                        "max": null
+                    },
+                    "requirements": [],
+                    "approval": "WORLD_DEFAULT",
+                    "milestones": [
+                        {
+                            "id": "uBWYvszfCGKUOfVX",
+                            "label": "Paid week",
+                            "at": 5,
+                            "match": "EVERY",
+                            "maxTimes": null,
+                            "revertWithCause": true,
+                            "actions": [
+                                {
+                                    "id": "k3VwEoiZ0yXcGh4u",
+                                    "kind": "ANNOUNCE",
+                                    "message": "A week's wages are due.",
+                                    "audience": "WORLD_DEFAULT"
+                                }
+                            ]
+                        }
+                    ],
+                    "name": "Work a job"
+                },
+                "methodIds": [
+                    "Gw2uKRNZZckBsMcO",
+                    "zpD6VjR3C9Jsd504"
+                ],
+                "category": {
+                    "name": "Work",
+                    "description": ""
+                }
+            }
+        }
+    },
+    "pages": [
+        {
+            "_id": "cg2lfQStnZg76Fbm",
+            "name": "Description",
+            "type": "text",
+            "text": {
+                "content": "<p>Steady work. Every 5 days is a paid week; give the wages out by hand or add a grant to the milestone.</p>",
+                "format": 1
+            },
+            "sort": 100,
+            "flags": {}
+        },
+        {
+            "_id": "kgaSNCGE7FhFfIlf",
+            "name": "A day's work",
+            "type": "text",
+            "text": {
+                "content": "",
+                "format": 1
+            },
+            "sort": 200,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "Gw2uKRNZZckBsMcO",
+                        "name": "A day's work",
+                        "description": "",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "FIXED",
+                        "effect": {
+                            "delta": {
+                                "kind": "STATIC",
+                                "value": 1
+                            }
+                        },
+                        "countsAs": "SUCCESS"
+                    }
+                }
+            }
+        },
+        {
+            "_id": "RR8VYDfJm8J28U0T",
+            "name": "Log days",
+            "type": "text",
+            "text": {
+                "content": "<p>Enter how many days were worked.</p>",
+                "format": 1
+            },
+            "sort": 300,
+            "flags": {
+                "downtime-dnd5e": {
+                    "compendiumMethod": {
+                        "id": "zpD6VjR3C9Jsd504",
+                        "name": "Log days",
+                        "description": "Enter how many days were worked.",
+                        "img": null,
+                        "hidden": false,
+                        "requirements": [],
+                        "usage": null,
+                        "kind": "MANUAL",
+                        "gmOnly": false
+                    }
+                }
+            }
+        }
+    ]
+}
